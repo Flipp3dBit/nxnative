@@ -99,12 +99,14 @@ def launcher_sources():   # units the launcher compiles, and the headers those u
     host = HERE.parent / 'host'
     return [HERE / 'launcher.c', host / 'romfs_image.h', host / 'input_map.h', host / 'dm_input.h', host / 'save_sync.c', host / 'save_sync.h', host / 'save_sync_apple.m',
             host / 'hle_account_users.c', host / 'account_users.h',
+            host / 'save_sync_webdav.m', host / 'save_sync_webdav.h',
             host / 'session_events.c', host / 'session_events.h', host / 'lan_discovery.m', host / 'dm_lan_peers.h', host / 'net_socket.h']
 
 
 def swift_sources():   # the settings window, with shared settings and services
     ios = HERE.parent / 'ios/Sources'
-    return [HERE / 'Launcher.swift', *(ios / name for name in ('LauncherSettings.swift', 'LauncherRow.swift', 'LauncherUsers.swift', 'SaveSyncReport.swift', 'PrewarmUpload.swift'))]
+    return [ios / 'NextcloudSignIn.swift',
+            HERE / 'Launcher.swift', *(ios / name for name in ('LauncherSettings.swift', 'LauncherRow.swift', 'LauncherUsers.swift', 'SaveSyncReport.swift', 'PrewarmUpload.swift'))]
 
 
 def build_launcher(out, minos, clang, swiftc, sdk):   # launcher.c's main, the host's cloud-save / session-event code and LAN discovery, linked by swiftc with the settings window (no Swift main: -parse-as-library)

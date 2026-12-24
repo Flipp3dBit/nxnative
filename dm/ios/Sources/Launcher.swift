@@ -192,6 +192,7 @@ private struct LauncherView: View {
                         choose: { pickingCloudFolder = true },
                         clear: { dm_clear_cloud_saves(); refreshCloudSaves(); cloudNote = "" }
                     )
+                    NextcloudRow(checking: checking)
                 }
                 if PrewarmManifestUpdate.available || PrewarmUpload.available {
                     Box {

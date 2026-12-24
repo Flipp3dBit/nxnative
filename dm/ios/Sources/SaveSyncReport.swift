@@ -73,22 +73,23 @@ struct SaveSyncReport {
 
     /// `here`: "iPhone" or "Mac"
     func localLabel(here: String) -> String { "This \(here)'s: \(Self.when(localSaved)), \(Self.size(localSize))" }
-    var cloudLabel: String { "The \(cloudDeviceKind)'s in iCloud: \(Self.when(cloudSaved)), \(Self.size(cloudSize))" }
+    var cloudLabel: String { "The \(cloudDeviceKind)'s in \(Nextcloud.service): \(Self.when(cloudSaved)), \(Self.size(cloudSize))" }
     static let chooseTitle = "Which save do you want to play?"
     func chooseMessage(here: String) -> String {
-        "Both this \(here)'s save and the one in iCloud changed since they were last the same. The newer one is not always the one with more progress: "
+        "Both this \(here)'s save and the one in \(Nextcloud.service) changed since they were last the same. The newer one is not always the one with more progress: "
             + "a new game saved a minute later is newer. The one you don't pick is kept in the save's backups folder."
     }
     static let missingTitle = "No cloud save found"
     /// Short: on a landscape iPhone the dialog is a popover, and a longer text pushed the buttons out of view
     func missingMessage(here: String) -> String {
-        "This \(here) synced a save here before, but iCloud shows none now: not listed yet (often after choosing the folder again), or removed. "
-            + "Sending replaces any save iCloud has not shown yet."
+        "This \(here) synced a save here before, but \(Nextcloud.service) shows none now: not listed yet (often after choosing the folder again), or removed. "
+            + "Sending replaces any save \(Nextcloud.service) has not shown yet."
     }
     func sendLabel(here: String) -> String { "Send This \(here)'s Save" }
     static let unreadableTitle = "The cloud save didn't come"
     func unreadableMessage(here: String) -> String {
-        "iCloud didn't deliver this game's save in \(Self.waitMs / 1000) seconds. If you play this \(here)'s save now, it is not sent to iCloud "
+        if let text = Nextcloud.unreadable(here: here) { return text }
+        return "iCloud didn't deliver this game's save in \(Self.waitMs / 1000) seconds. If you play this \(here)'s save now, it is not sent to iCloud "
             + "until it has been compared with the cloud's at a later start."
     }
 }

@@ -9,10 +9,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "save_sync.h"
+#include "save_sync_webdav.h"
 
 #define MATERIALIZE_S 60   // the longest a fetch waits for a listed iCloud item to download: the launcher's report (SaveSyncReport.waitMs); the host stops waiting sooner at the mount (FETCH_MS)
 
 int front_save_sync_fetch(const char *cloud, const char *local, ss_cloud_id *id) {
+    if (ss_is_address(cloud)) return ss_webdav_fetch(cloud, local, id);
     @autoreleasepool {
         if (id) memset(id, 0, sizeof *id);
         NSFileManager *fm = [NSFileManager new];
@@ -62,6 +64,7 @@ int front_save_sync_fetch(const char *cloud, const char *local, ss_cloud_id *id)
 }
 
 int front_save_sync_store(const char *local, const char *cloud, const ss_cloud_id *expected) {
+    if (ss_is_address(cloud)) return ss_webdav_store(local, cloud, expected);
     @autoreleasepool {
         NSURL *dst = [NSURL fileURLWithPath:@(cloud)];
         __block int r = SS_STORE_ERR;

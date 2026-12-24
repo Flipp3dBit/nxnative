@@ -5,6 +5,7 @@
 //   end     "DMSYNCE\n", then the end of the file (a file cut off anywhere is refused)
 // The hash runs over each entry's first 16 header bytes (not the date), its path, its guest name and its contents, in the order pack_save() visits them.
 #include "save_sync.h"
+#include "save_sync_webdav.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <TargetConditionals.h>
 #include <ctype.h>
@@ -1091,7 +1092,7 @@ static int send_save_user(const char *save, const char *title, const char *cloud
         goto done;
     }
     snprintf(dir, sizeof dir, "%s", cloud); *strrchr(dir, '/') = 0;
-    sr = mkdirs(dir) ? SS_STORE_ERR : front_save_sync_store(packed, cloud, &observed);
+    sr = !ss_is_address(cloud) && mkdirs(dir) ? SS_STORE_ERR : front_save_sync_store(packed, cloud, &observed);
     if (sr != SS_STORE_OK) {
         int err = errno;
         if (damaged) { unlink(raw); rmdir(kept); }

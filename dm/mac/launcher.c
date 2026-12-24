@@ -33,6 +33,7 @@
 #include "input_map.h"
 #include "romfs_image.h"
 #include "save_sync.h"
+#include "save_sync_webdav.h"
 #include "session_events.h"
 
 extern char **environ;
@@ -244,6 +245,7 @@ static int account_user(void) {
 // Cloud saves: the folder chosen in the settings window (Launcher.swift CloudSavesRow, cloudSaves.folder in the app's preferences) becomes DM_SAVE_SYNC
 // (dm/host/save_sync.h), with or without the window; a DM_SAVE_SYNC the launch environment or an env file set wins. A front end may write the key too (docs/frontends.md, The cloud saves folder)
 static void cloud_saves_folder(void) {
+    if (ss_webdav_env(0)) return;   // signed in to a Nextcloud
     CFStringRef domain = CFBundleGetIdentifier(CFBundleGetMainBundle());
     if (getenv("DM_SAVE_SYNC") || !domain) return;
     CFPropertyListRef v = CFPreferencesCopyAppValue(CFSTR("cloudSaves.folder"), domain); char s[PATH_MAX];

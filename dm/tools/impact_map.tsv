@@ -193,6 +193,7 @@ dm/host/audio_input_dualsense*	hle:*AudioIn*	A DualSense on USB: its matching HI
 dm/host/dualsense_mic*	hle:*InputStream*	The DualSense SetState report and USB audio-to-HID matcher
 dm/host/dualsense_mic*	hle:*AudioIn*	The DualSense SetState report and USB audio-to-HID matcher for legacy AudioIn
 dm/host/save_sync.*	hle:*fs*	cloud saves: the first save mount and every Commit (hle_fs.c)
+dm/host/save_sync_webdav.*	hle:*fs*	cloud saves on a Nextcloud server: the fetch and store behind the same mount and Commit
 dm/host/hle_net.h	hle:_ZN2nn6socket*	the socket service's descriptor calls, offline and in network mode
 dm/host/hle_net.h	hle:_ZN2nn4nifm*	nifm's network request and address answers
 dm/host/net_socket.h	hle:_ZN2nn6socket*	the network-mode socket transport's interface (DM_NETWORK=lan or online)

@@ -1,6 +1,7 @@
 // See CloudSaves.h.
 
 #import "CloudSaves.h"
+#include "save_sync_webdav.h"
 
 static NSString *const kCloudSaves = @"cloudSavesBookmark";
 
@@ -83,6 +84,7 @@ void dm_clear_cloud_saves(void) {
 
 void dm_cloud_saves_env(void) {
     static BOOL fromPick;   // DM_SAVE_SYNC is the one this set, not an env file's
+    if (ss_webdav_env(fromPick)) return;   // signed in to a Nextcloud
     if (getenv("DM_SAVE_SYNC") && !fromPick) return;
     BOOL stale = NO;
     NSString *folder = dm_cloud_saves_path(&stale);

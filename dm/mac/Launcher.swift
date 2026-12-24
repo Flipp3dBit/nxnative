@@ -26,7 +26,7 @@ enum SaveCheck {
 
     /// The folder as launcher.c will pass it (cloud_saves_folder): DM_SAVE_SYNC from the launch environment or an env file, else the window's choice; "" or "0" = off.
     static func effectiveFolder(defaults: UserDefaults = .standard) -> String {
-        getenv("DM_SAVE_SYNC").map { String(cString: $0) } ?? (defaults.string(forKey: "cloudSaves.folder") ?? "")
+        getenv("DM_SAVE_SYNC").map { String(cString: $0) } ?? Nextcloud.saved(defaults) ?? (defaults.string(forKey: "cloudSaves.folder") ?? "")
     }
 
     /// Blocks while the cloud's file comes (SaveSyncReport.waitMs at most): call it off the main thread. nil: no report (sync is then left to the host as before)
@@ -125,7 +125,7 @@ enum SaveCheck {
                 app.setActivationPolicy(.regular); app.activate(ignoringOtherApps: true)
                 let a = NSAlert()
                 a.messageText = "Checking the cloud save…"
-                a.informativeText = "Waiting for iCloud to deliver this game's save."
+                a.informativeText = "Waiting for \(Nextcloud.service) to deliver this game's save."
                 a.addButton(withTitle: "Play Without It")
                 a.addButton(withTitle: "Quit")
                 box.waiting = true
@@ -313,6 +313,7 @@ struct LauncherView: View {
                 if m.values["DM_MIC"] == "1" { MicrophoneDeviceRow(m: m) }
                 AccountUserRow(checking: checking)
                 CloudSavesRow()
+                NextcloudRow(checking: checking)
             }
             if PrewarmManifestUpdate.available || PrewarmUpload.available {
                 Box {

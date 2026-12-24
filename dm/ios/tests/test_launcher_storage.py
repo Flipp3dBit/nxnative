@@ -42,12 +42,14 @@ class LauncherStorageTests(unittest.TestCase):
                 (tmp / 'launcher.json').write_text(json.dumps(settings.build('01007EF00011E000', tmp / 'patched', tmp / 'control.nacp')))
                 with patch.dict(os.environ, {'SETTINGS_PLATFORM': 'mac'}):   # the Mac window's list: Display mode, the render scale's base size
                     (tmp / 'launcher_mac.json').write_text(json.dumps(settings.build('01007EF00011E000', tmp / 'patched', tmp / 'control.nacp')))
-            exe, sync, sync_apple, lan, users = tmp / 'launcher_storage_check', tmp / 'save_sync.o', tmp / 'save_sync_apple.o', tmp / 'lan_discovery.o', tmp / 'hle_account_users.o'
+            exe, sync, sync_apple, sync_webdav, lan, users = tmp / 'launcher_storage_check', tmp / 'save_sync.o', tmp / 'save_sync_apple.o', tmp / 'save_sync_webdav.o', tmp / 'lan_discovery.o', tmp / 'hle_account_users.o'
             # the window's cloud-save check calls the host's save_sync_report_user, which the app links as save_sync.o + save_sync_apple.o (dm/mac/pack_app.py)
             # LAN play calls dm_lan_*; local accounts call dm_account_* (dm/host/hle_account_users.c)
             compile_result = subprocess.run(['xcrun', '-sdk', 'macosx', 'clang', '-I', str(REPO / 'dm/host'), '-c', '-o', str(sync), str(REPO / 'dm/host/save_sync.c')], capture_output=True, text=True, timeout=300)
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
             compile_result = subprocess.run(['xcrun', '-sdk', 'macosx', 'clang', '-fobjc-arc', '-I', str(REPO / 'dm/host'), '-c', '-o', str(sync_apple), str(REPO / 'dm/host/save_sync_apple.m')], capture_output=True, text=True, timeout=300)
+            self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
+            compile_result = subprocess.run(['xcrun', '-sdk', 'macosx', 'clang', '-fobjc-arc', '-I', str(REPO / 'dm/host'), '-c', '-o', str(sync_webdav), str(REPO / 'dm/host/save_sync_webdav.m')], capture_output=True, text=True, timeout=300)
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
             compile_result = subprocess.run(['xcrun', '-sdk', 'macosx', 'clang', '-fobjc-arc', '-I', str(REPO / 'dm/host'), '-c', '-o', str(lan), str(REPO / 'dm/host/lan_discovery.m')], capture_output=True, text=True, timeout=300)
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
@@ -55,7 +57,7 @@ class LauncherStorageTests(unittest.TestCase):
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
             compile_result = subprocess.run(['xcrun', '-sdk', 'macosx', 'swiftc', '-swift-version', '5', '-parse-as-library', '-module-cache-path', str(tmp / 'module-cache'),
                             '-o', str(exe), *map(str, pack_app.swift_sources()),
-                            str(Path(__file__).with_name('launcher_layout_check.swift')), str(Path(__file__).with_name('launcher_storage_check.swift')), str(sync), str(sync_apple), str(lan), str(users),
+                            str(Path(__file__).with_name('launcher_layout_check.swift')), str(Path(__file__).with_name('launcher_storage_check.swift')), str(sync), str(sync_apple), str(sync_webdav), str(lan), str(users),
                             '-framework', 'Foundation', '-framework', 'Network'],
                             capture_output=True, text=True, timeout=300)
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)

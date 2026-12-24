@@ -241,6 +241,21 @@ private func gzipTest(_ text: String) -> Data {
         expect(SaveSyncReport.step(none) == .play("ask") && none.localChoice == "local:none", "no cloud save and never synced: ask, local:none")
         let missing = SaveSyncReport(line: "sync=1 cloud=0 local=\(lh) saved=1 files=1 size=1 chash=- csaved=0 cfiles=0 csize=0 cdevice=- sametitle=1 conflict=1 pull=0")!
         expect(SaveSyncReport.step(missing) == .missing && missing.localChoice == "local:none", "no cloud save though previously synced: missing, local:none")
+        // A Nextcloud address in place of a folder: what the sign-in takes from the player and from the server, and what the dialogs call the cloud
+        expect(Nextcloud.server(" cloud.example.com/ ")?.absoluteString == "https://cloud.example.com" && Nextcloud.server("https://example.com/nc/index.php/apps/files")?.absoluteString == "https://example.com/nc", "the server from what the player typed")
+        expect(Nextcloud.server("http://cloud.example.com") == nil && Nextcloud.server("") == nil && Nextcloud.server("https://me:pw@cloud.example.com") == nil, "http, nothing, and a password in the address are refused")
+        let nc = Nextcloud.server("cloud.example.com")!
+        expect(Nextcloud.own("http://cloud.example.com/login/v2/poll", of: nc)?.absoluteString == "https://cloud.example.com/login/v2/poll", "a server that names itself with http is asked with https")
+        expect(Nextcloud.own("https://evil.example/login/v2/poll", of: nc) == nil && Nextcloud.own("https://cloud.example.com:8443/x", of: nc) == nil, "another server's address is refused")
+        let ncFolder = Nextcloud.folder(server: nc, userID: "chris m@x").absoluteString
+        expect(ncFolder == "https://cloud.example.com/remote.php/dav/files/chris%20m@x/nxnative%20Saves" && Nextcloud.label(ncFolder) == "cloud.example.com", "the folder's address, and how the row shows it")
+        unsetenv("DM_SAVE_SYNC"); d.set("/tmp/cloud", forKey: "cloudSaves.folder"); d.set(ncFolder, forKey: Nextcloud.key)
+        expect(SaveCheck.effectiveFolder(defaults: d) == ncFolder, "the account goes before the chosen folder")
+        d.removeObject(forKey: Nextcloud.key); d.removeObject(forKey: "cloudSaves.folder")
+        expect(both.cloudLabel.contains("iCloud") && both.unreadableMessage(here: "Mac").contains("iCloud"), "the dialogs say iCloud with a folder")
+        setenv("DM_SAVE_SYNC", ncFolder, 1)
+        expect(both.cloudLabel.contains("in Nextcloud") && !both.unreadableMessage(here: "Mac").contains("iCloud"), "and Nextcloud with an account")
+        unsetenv("DM_SAVE_SYNC")
         // A value hidden for this game (settings.tsv ?: Game's HDR for a game without nn::vi::QueryDisplayHdrStatus) is not listed: a saved one loads the default, and choose (the
         // path of the in-game menu's live settings, which do not include HDR) refuses it
         let hdr = try! JSONDecoder().decode(Setting.self, from: Data(#"{"env":"DM_HDR","kind":"choice","label":"HDR","note":"","default":"0","options":[["0","Off"],["1","BT.2446"]]}"#.utf8))

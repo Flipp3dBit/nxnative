@@ -96,6 +96,7 @@ typedef struct {
     uint64_t dev, ino;
     int64_t size;
     int64_t mtime_sec, mtime_nsec;
+    char etag[128];   // a save on a server (save_sync_webdav.m) is identified by its ETag alone; "" for a file
 } ss_cloud_id;
 
 enum { SS_STORE_ERR = -1, SS_STORE_STALE = 0, SS_STORE_OK = 1 };
