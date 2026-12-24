@@ -2,6 +2,7 @@
 // (Login Flow v2): the player signs in on the server's page, and the server gives this app a password of its own, which can be revoked there under Settings > Security.
 // The account's password never passes through here. The app password goes to the keychain (dm/host/save_sync_webdav.m), the folder's address to cloudSaves.nextcloud, a preference
 // of its own that goes before the chosen folder (ss_webdav_env).
+import AuthenticationServices
 import Security   // links it for save_sync_webdav.m
 import SwiftUI
 
@@ -59,11 +60,16 @@ enum Nextcloud {
     }
 }
 
+/// One for the app, not one per view: the launcher builds its rows anew whenever its layout turns between landscape and portrait, which iOS also does for its pictures of an
+/// app going to the background. A sign-in held by the row was dropped there, without a word, while the player was in the browser.
 @MainActor
 final class NextcloudSignIn: ObservableObject {
+    static let shared = NextcloudSignIn()
+    @Published var presented = false   // the sheet
     enum State: Equatable { case idle, starting, waiting, finishing, failed(String) }
     @Published private(set) var state = State.idle
     private var task: Task<Void, Never>?
+    private let browser = NextcloudBrowser()
 
     private struct Failure: Error { let text: String; init(_ text: String) { self.text = text } }
     private struct Start: Decodable { struct Poll: Decodable { let token, endpoint: String }; let poll: Poll; let login: String }
@@ -81,20 +87,26 @@ final class NextcloudSignIn: ObservableObject {
 
     var busy: Bool { switch state { case .idle, .failed: return false; default: return true } }
 
-    func cancel() { task?.cancel(); task = nil; state = .idle }
+    func cancel() {
+        if busy { fputs("launcher: Nextcloud sign-in cancelled\n", stderr) }
+        task?.cancel(); task = nil; state = .idle; presented = false
+        browser.close()
+    }
 
-    /// `open` shows the server's sign-in page in the browser; `done` gets the folder's address once the sign-in is in the keychain
-    func start(_ typed: String, open: @escaping (URL) -> Void, done: @escaping (String) -> Void) {
+    /// The server's sign-in page in the browser, then the folder's address in the preferences (Nextcloud.key) once the sign-in is in the keychain
+    func start(_ typed: String) {
         task?.cancel()
         guard let server = Nextcloud.server(typed) else { state = .failed("Enter your server's https address, for example cloud.example.com."); return }
         state = .starting
         task = Task {
             do {
-                let folder = try await run(server, open: open)
+                let folder = try await run(server)
                 try Task.checkCancellation()
-                state = .idle
-                done(folder)
+                UserDefaults.standard.set(folder, forKey: Nextcloud.key)
+                fputs("launcher: Nextcloud: signed in\n", stderr)
+                state = .idle; presented = false
             } catch {
+                browser.close()
                 if Task.isCancelled { return }
                 let text = (error as? Failure)?.text ?? error.localizedDescription
                 fputs("launcher: Nextcloud sign-in failed: \(text)\n", stderr)
@@ -103,7 +115,7 @@ final class NextcloudSignIn: ObservableObject {
         }
     }
 
-    private func run(_ server: URL, open: (URL) -> Void) async throws -> String {
+    private func run(_ server: URL) async throws -> String {
         var ask = URLRequest(url: server.appendingPathComponent("index.php/login/v2"))
         ask.httpMethod = "POST"
         ask.setValue(Self.appName, forHTTPHeaderField: "User-Agent")   // the app password's name in the account's list of devices
@@ -114,8 +126,10 @@ final class NextcloudSignIn: ObservableObject {
             throw Failure("The server names itself by another address. Enter the one it uses.")
         }
         state = .waiting
-        open(login)
+        fputs("launcher: Nextcloud: waiting for the sign-in in the browser\n", stderr)
+        browser.open(login)
         let granted = try await poll(endpoint, token: flow.poll.token)
+        browser.close()
         state = .finishing
 
         let auth = "Basic " + Data("\(granted.loginName):\(granted.appPassword)".utf8).base64EncodedString()
@@ -142,9 +156,16 @@ final class NextcloudSignIn: ObservableObject {
         ask.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         ask.httpBody = Data("token=\(token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")".utf8)
         let end = Date.now.addingTimeInterval(20 * 60)
+        var said = ""   // each answer is logged once, not every two seconds
         while Date.now < end {
             try await Task.sleep(for: .seconds(2))
-            guard let (data, status) = try? await send(ask) else { try Task.checkCancellation(); continue }
+            let data: Data, status: Int
+            do { (data, status) = try await send(ask) } catch {
+                try Task.checkCancellation()
+                if said != error.localizedDescription { said = error.localizedDescription; fputs("launcher: Nextcloud: asking for the sign-in: \(said)\n", stderr) }
+                continue
+            }
+            if status != 200, said != "HTTP \(status)" { said = "HTTP \(status)"; fputs("launcher: Nextcloud: asking for the sign-in: \(said)\(status == 404 ? " (not granted yet)" : "")\n", stderr) }
             if status == 200 {
                 guard let g = try? JSONDecoder().decode(Granted.self, from: data) else { throw Failure("The server's answer to the sign-in cannot be read.") }
                 return g
@@ -169,11 +190,39 @@ final class NextcloudSignIn: ObservableObject {
     }
 }
 
+/// The browser. On iOS it opens over the app (with Safari's cookies): an app behind Safari is suspended and cannot ask the server whether access was granted. It closes when
+/// the sign-in is through; closed by the player, the sign-in goes on waiting, since the server's last page says to close it
+@MainActor
+private final class NextcloudBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
+    private var session: ASWebAuthenticationSession?
+
+    func open(_ url: URL) {
+        #if os(macOS)
+        NSWorkspace.shared.open(url)
+        #else
+        let s = ASWebAuthenticationSession(url: url, callbackURLScheme: nil) { _, _ in }
+        s.presentationContextProvider = self
+        session = s
+        if !s.start() { session = nil; UIApplication.shared.open(url) }
+        #endif
+    }
+
+    func close() { session?.cancel(); session = nil }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        #if os(macOS)
+        return NSApplication.shared.keyWindow ?? ASPresentationAnchor()
+        #else
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.flatMap(\.windows).first { $0.isKeyWindow } ?? scenes.first.map { ASPresentationAnchor(windowScene: $0) } ?? ASPresentationAnchor()
+        #endif
+    }
+}
+
 /// The launchers' Nextcloud row, under Cloud saves
 struct NextcloudRow: View {
     let checking: Bool
     @AppStorage(Nextcloud.key) private var folder = ""
-    @State private var signingIn = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -186,27 +235,38 @@ struct NextcloudRow: View {
             }
             Spacer(minLength: 8)
             if folder.isEmpty {
-                Button("Sign In…") { signingIn = true }.disabled(checking)
+                Button("Sign In…") { NextcloudSignIn.shared.presented = true }.disabled(checking)
             } else {
                 Menu("Change…") {
-                    Button("Sign In Again…") { signingIn = true }
+                    Button("Sign In Again…") { NextcloudSignIn.shared.presented = true }
                     Button("Sign Out", role: .destructive) { Nextcloud.forget(); folder = "" }
                 }
                 .disabled(checking)
                 .fixedSize()
             }
         }
-        .sheet(isPresented: $signingIn) { NextcloudSignInSheet { folder = $0 }.presentationDetents([.medium, .large]) }
+        #if os(macOS)
+        .nextcloudSignIn()
+        #endif
+    }
+}
+
+extension View {
+    /// The sign-in's sheet. On iOS it goes on the launcher's outermost view: on the row it would go away with the row (NextcloudSignIn)
+    func nextcloudSignIn() -> some View { modifier(NextcloudSignInPresenter()) }
+}
+
+private struct NextcloudSignInPresenter: ViewModifier {
+    @ObservedObject private var signIn = NextcloudSignIn.shared
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $signIn.presented) { NextcloudSignInSheet().presentationDetents([.medium, .large]) }
     }
 }
 
 /// The sheet: the server's address, then the browser
 struct NextcloudSignInSheet: View {
-    let done: (String) -> Void
-    @StateObject private var signIn = NextcloudSignIn()
+    @ObservedObject private var signIn = NextcloudSignIn.shared
     @AppStorage("cloudSaves.nextcloudServer") private var server = ""
-    @Environment(\.openURL) private var openURL
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -227,14 +287,13 @@ struct NextcloudSignInSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel", role: .cancel) { signIn.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Cancel", role: .cancel) { signIn.cancel() }.keyboardShortcut(.cancelAction)
                 Button("Sign In", action: start).keyboardShortcut(.defaultAction).disabled(signIn.busy || server.isEmpty)
             }
         }
         .padding(20)
         .frame(maxWidth: 440)
         .interactiveDismissDisabled(signIn.busy)
-        .onDisappear { signIn.cancel() }
     }
 
     private func progress(_ text: String) -> some View {
@@ -243,6 +302,6 @@ struct NextcloudSignInSheet: View {
 
     private func start() {
         guard !signIn.busy else { return }
-        signIn.start(server, open: { openURL($0) }, done: { done($0); dismiss() })
+        signIn.start(server)
     }
 }

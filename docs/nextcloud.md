@@ -5,7 +5,7 @@ This fork adds one thing to [nxnative](https://github.com/seedds/nxnative): a ga
 ## Use
 
 1. In the launcher, under **Cloud saves**, press **Sign In…** in the **Nextcloud** row and enter the server's `https` address.
-2. The browser opens the server's own sign-in page. Sign in and grant access, then go back to the launcher.
+2. The server's own sign-in page opens, on iPhone and iPad in a window over the launcher, on the Mac in the browser. Sign in and grant access. The window closes by itself, and the row shows the server's name.
 3. Do the same on each device, with the same account, once per game (each game is an app of its own).
 
 The app gets an app password of its own, kept in the device's keychain. Your account's password never reaches it. **Sign Out** removes the app password here and asks the server to revoke it; it is also listed in Nextcloud under Settings › Security.
@@ -45,7 +45,7 @@ Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,
 | `dm/host/save_sync.c` | no local folder is made for an address |
 | `dm/host/save_sync_apple.m` | fetch and store hand an address over |
 | `dm/ios/Sources/CloudSaves.m`, `dm/mac/launcher.c` | `ss_webdav_env` sets `DM_SAVE_SYNC` |
-| `dm/ios/Sources/Launcher.swift`, `dm/mac/Launcher.swift` | the Nextcloud row |
+| `dm/ios/Sources/Launcher.swift`, `dm/mac/Launcher.swift` | the Nextcloud row; on iOS also the sign-in's sheet on the outermost view, which outlives a turn of the layout |
 | `dm/ios/Sources/SaveSyncReport.swift` | the dialogs name the cloud in use |
 | `dm/host/Makefile`, `dm/mac/pack_app.py`, test lists, `docs/env_switches.tsv`, `dm/tools/impact_map.tsv` | the new files are listed |
 

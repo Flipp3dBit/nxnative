@@ -96,6 +96,7 @@ private struct LauncherView: View {
                 }
             }
         }
+        .nextcloudSignIn()
         .background(Surface.ground.ignoresSafeArea())
         .preferredColorScheme(.dark)
         // Native fileImporter above the landscape/portrait split: presents UIDocumentPickerViewController directly (not embedded as a child of a SwiftUI sheet host), avoids per-row Section modifiers (LNPANDY/NX2Apple#315), and keeps picker identity across orientation changes (seedds/nxnative#3278).
