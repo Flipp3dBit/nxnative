@@ -137,6 +137,13 @@ class WebDAV(unittest.TestCase):
         self.assertEqual(self.run_as('mac', 'send', url='http://nas.invalid/x', auth_for='http://nas.invalid/x'), '0'); self.assertIn('not an https address', self.err)
         self.assertEqual(self.s.log, [])
 
+    def test_the_sign_in_all_games_share(self):
+        exe = self.tmp / 'account'
+        r = subprocess.run(['xcrun', '-sdk', 'macosx', 'clang', '-O1', '-fobjc-arc', '-Wall', '-Werror', '-Wno-unused-function', '-I', HOST, '-o', exe, Path(__file__).with_name('t_webdav_account.m'),
+                            '-framework', 'Foundation', '-framework', 'Security'], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = subprocess.run([exe], capture_output=True, text=True, timeout=60); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_the_account_goes_before_the_folder_and_after_the_environment(self):
         d = self.tmp / 'mac'; d.mkdir(); f = tempfile.TemporaryFile(); self.addCleanup(f.close)
         f.write(json.dumps({'folder': self.url, 'user': 'chris', 'password': 'app-pw'}).encode()); f.flush(); fd = str(f.fileno())

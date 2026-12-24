@@ -1,7 +1,7 @@
 // Cloud saves on a Nextcloud server: the sign-in, shared by the iPhone launcher (Launcher.swift) and the Mac's (dm/mac/Launcher.swift). It is Nextcloud's own browser sign-in
 // (Login Flow v2): the player signs in on the server's page, and the server gives this app a password of its own, which can be revoked there under Settings > Security.
-// The account's password never passes through here. The app password goes to the keychain (dm/host/save_sync_webdav.m), the folder's address to cloudSaves.nextcloud, a preference
-// of its own that goes before the chosen folder (ss_webdav_env).
+// The account's password never passes through here. The app password goes to the keychain (dm/host/save_sync_webdav.m), where the other nxnative games of this device find it too, the
+// folder's address to cloudSaves.nextcloud, a preference of its own that goes before the chosen folder (ss_webdav_env).
 import AuthenticationServices
 import Security   // links it for save_sync_webdav.m
 import SwiftUI
@@ -10,6 +10,8 @@ import SwiftUI
 private func ss_webdav_auth_save(_ folder: UnsafePointer<CChar>, _ user: UnsafePointer<CChar>, _ password: UnsafePointer<CChar>) -> Int32
 @_silgen_name("ss_webdav_auth_forget")
 private func ss_webdav_auth_forget()
+@_silgen_name("ss_webdav_refresh")
+private func ss_webdav_refresh()
 
 enum Nextcloud {
     static let folderName = "nxnative Saves"
@@ -34,6 +36,9 @@ enum Nextcloud {
     static func label(_ folder: String) -> String { URL(string: folder)?.host ?? "?" }
 
     static func forget() { ss_webdav_auth_forget() }
+
+    /// Takes over a sign-in, or a sign-out, made in another game
+    static func refresh() { ss_webdav_refresh() }
 
     /// The server from what the player typed: https (added when missing, refused when it is http), without a page of the web interface at its end. nil: not an address
     static func server(_ typed: String) -> URL? {
@@ -180,13 +185,12 @@ final class NextcloudSignIn: ObservableObject {
     }
 
     private static var appName: String {
-        let game = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "game"
         #if os(macOS)
         let device = "Mac"
         #else
         let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
         #endif
-        return "nxnative \(String(game.unicodeScalars.filter { $0.isASCII && $0.value >= 32 })) (\(device))"   // a header takes ASCII
+        return "nxnative (\(device))"   // no game's name: the sign-in is for all of them
     }
 }
 
@@ -229,7 +233,7 @@ struct NextcloudRow: View {
             RowLabel(icon: "cloud", changed: !folder.isEmpty, changedHelp: "Cloud saves through Nextcloud") {
                 HStack(spacing: 6) {
                     Text("Nextcloud")
-                    InfoButton(title: "Nextcloud", text: "Shares this game's save through your own Nextcloud instead of iCloud Drive: sign in to the same account on each device. While signed in, the Cloud saves folder is not used.")
+                    InfoButton(title: "Nextcloud", text: "Shares this game's save through your own Nextcloud instead of iCloud Drive: sign in to the same account, once on each device: the other nxnative games signed by the same developer team use this sign-in too. While signed in, the Cloud saves folder is not used.")
                 }
                 if !folder.isEmpty { Text(Nextcloud.label(folder)).font(.footnote).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
             }
@@ -239,7 +243,7 @@ struct NextcloudRow: View {
             } else {
                 Menu("Change…") {
                     Button("Sign In Again…") { NextcloudSignIn.shared.presented = true }
-                    Button("Sign Out", role: .destructive) { Nextcloud.forget(); folder = "" }
+                    Button("Sign Out of All Games", role: .destructive) { Nextcloud.forget(); folder = "" }
                 }
                 .disabled(checking)
                 .fixedSize()
@@ -258,8 +262,15 @@ extension View {
 
 private struct NextcloudSignInPresenter: ViewModifier {
     @ObservedObject private var signIn = NextcloudSignIn.shared
+    #if os(macOS)
+    private static let active = NSApplication.didBecomeActiveNotification
+    #else
+    private static let active = UIApplication.didBecomeActiveNotification
+    #endif
     func body(content: Content) -> some View {
         content.sheet(isPresented: $signIn.presented) { NextcloudSignInSheet().presentationDetents([.medium, .large]) }
+            .onAppear { Nextcloud.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: Self.active)) { _ in if !signIn.busy { Nextcloud.refresh() } }
     }
 }
 

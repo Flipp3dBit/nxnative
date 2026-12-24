@@ -14,11 +14,13 @@ static inline int ss_is_address(const char *path) { return path && strstr(path, 
 int ss_webdav_fetch(const char *url, const char *local, ss_cloud_id *id);
 int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expected);
 
-// The sign-in: an app password the server made for this game's app (dm/ios/Sources/NextcloudSignIn.swift), kept in the keychain and bound to the server it is for.
-// 0, or the keychain's OSStatus
+// The sign-in: an app password the server made (dm/ios/Sources/NextcloudSignIn.swift), kept in the keychain, bound to the server it is for, and shared by all nxnative games
+// of this device that the same developer team signed (save_sync_webdav.m keychain_item). 0, or the keychain's OSStatus
 int ss_webdav_auth_save(const char *folder, const char *user, const char *password);
-// Forgets it, and asks the server to revoke it (in the background, at most once: with no connection it stays listed under the account's devices)
+// Forgets it for all of them, and asks the server to revoke it (in the background, at most once: with no connection it stays listed under the account's devices)
 void ss_webdav_auth_forget(void);
+// The launchers: takes over what another game signed in to or out of since, into this game's preference cloudSaves.nextcloud
+void ss_webdav_refresh(void);
 // DM_SAVE_SYNC from the account signed in to in the launcher (its preference cloudSaves.nextcloud, a folder's address). It goes before the chosen folder; a DM_SAVE_SYNC from an
 // env file or the launch environment goes before both, `from_folder` saying that the value there is only the chosen folder's. 1: DM_SAVE_SYNC is this account's.
 // On the Mac it also passes the sign-in on to the host, another program, whose keychain access macOS would ask the player about: in an unlinked file whose descriptor

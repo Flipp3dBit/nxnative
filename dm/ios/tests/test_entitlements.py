@@ -66,6 +66,8 @@ class EntitlementsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             entitlements = (project / 'Gen' if prepare else package) / 'DmIOS.entitlements'
             expected = None if kind == 'empty' else DEFAULT if kind == 'unset' else CUSTOM
+            if prepare and kind == 'unset':   # Xcode fills in the team
+                expected = DEFAULT | {'keychain-access-groups': ['$(AppIdentifierPrefix)org.nxnative.shared']}
             self.assertEqual(entitlements.exists(), expected is not None)
             if expected is not None:
                 self.assertEqual(plistlib.loads(entitlements.read_bytes()), expected)

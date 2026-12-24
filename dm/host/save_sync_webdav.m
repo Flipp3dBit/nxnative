@@ -21,11 +21,16 @@
 // ---------- the sign-in ----------
 static pthread_mutex_t g_auth_mu = PTHREAD_MUTEX_INITIALIZER;
 static NSDictionary *g_auth;     // folder, user, password
+static NSString *const kFolder = @"cloudSaves.nextcloud";   // the preference with the folder's address, which the launchers show (NextcloudSignIn.swift Nextcloud.key)
 static BOOL g_refused;           // the server refused this sign-in (401): not sent again until there is a new one. Nextcloud slows down an address that keeps failing
 
-static NSMutableDictionary *keychain_item(void) {
+// Two items: SHARED is the one every nxnative game of this device reads and writes, OWN is one game's, from before there was a shared one. Which apps reach SHARED is the
+// system's to decide: on iOS those of the same developer team, through the keychain group the Xcode project asks for (build_ipa.sh; SecItemAdd takes the first group of an app's
+// list, and a build without the entitlement, such as an IPA another tool signs, has only its own: its sign-in stays its own); on the Mac see shared_access
+enum { SHARED, OWN };
+static NSMutableDictionary *keychain_item(int which) {
     NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"nxnative";
-    return [@{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: [app stringByAppendingString:@".cloud-saves"], (id)kSecAttrAccount: @"nextcloud"} mutableCopy];
+    return [@{(id)kSecClass: (id)kSecClassGenericPassword, (id)kSecAttrService: which == SHARED ? @"org.nxnative.cloud-saves" : [app stringByAppendingString:@".cloud-saves"], (id)kSecAttrAccount: @"nextcloud"} mutableCopy];
 }
 static NSDictionary *auth_parse(NSData *data) {
     NSDictionary *d = data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -43,15 +48,59 @@ static NSData *auth_read_fd(void) {
     memset_s(b, sizeof b, 0, sizeof b);
     return d;
 }
+static NSDictionary *item_read(int which, BOOL *failed) {   // nil with *failed: the keychain did not say whether there is one
+    NSMutableDictionary *q = keychain_item(which); CFTypeRef out = NULL;
+    q[(id)kSecReturnData] = @YES;
+    OSStatus s = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
+    if (s == errSecSuccess) return auth_parse(CFBridgingRelease(out));
+    if (s != errSecItemNotFound) { *failed = YES; WRED("the keychain did not give the sign-in (error %d)", (int)s); }
+    return nil;
+}
+#if TARGET_OS_OSX
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"   // the login keychain has no other way; the groups iOS uses need a provisioning profile, which these apps do not have
+// Without this only the app that made the item reads it, and macOS asks the player for each other game. "Any application" is less than it says: macOS also binds an item to its
+// maker's signature (the partition list), so it is any app of the same developer team; for another one, and between ad-hoc signed games, macOS asks as before
+static id shared_access(void) {
+    SecAccessRef access = NULL;
+    if (SecAccessCreate(CFSTR("nxnative cloud saves (Nextcloud)"), NULL, &access) != errSecSuccess) return nil;
+    for (id acl in CFBridgingRelease(SecAccessCopyMatchingACLList(access, kSecACLAuthorizationDecrypt))) SecACLSetContents((__bridge SecACLRef)acl, NULL, CFSTR("nxnative cloud saves (Nextcloud)"), 0);
+    return CFBridgingRelease(access);
+}
+#pragma clang diagnostic pop
+#endif
+static OSStatus item_write_shared(NSDictionary *a) {
+    NSMutableDictionary *q = keychain_item(SHARED);
+    SecItemDelete((__bridge CFDictionaryRef)q);
+    q[(id)kSecValueData] = [NSJSONSerialization dataWithJSONObject:a options:0 error:nil];
+    q[(id)kSecAttrLabel] = @"nxnative cloud saves (Nextcloud)";
+#if TARGET_OS_OSX
+    id access = shared_access();
+    if (access) q[(id)kSecAttrAccess] = access;
+#else
+    q[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;   // a send may run in the background with the screen locked
+#endif
+    return SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+}
+// The sign-in in effect. A game's own from an earlier version becomes the shared one when there is none yet, and is dropped when it is for the shared one's folder. For another
+// folder it stays in effect for that game: its save would otherwise move to another account without the player asking for it
+static NSDictionary *keychain_auth(BOOL *failed) {
+    *failed = NO;
+    NSDictionary *own = item_read(OWN, failed), *shared = item_read(SHARED, failed);
+    if (*failed || !own) return own ?: shared;
+    if (!shared) {
+        OSStatus s = item_write_shared(own);
+        if (s != errSecSuccess) { WRED("the keychain did not take the sign-in for all games (error %d)", (int)s); return own; }
+        WLOG("this game's sign-in now serves all nxnative games on this device");
+    } else if (![shared[@"folder"] isEqual:own[@"folder"]]) return own;
+    SecItemDelete((__bridge CFDictionaryRef)keychain_item(OWN));
+    return shared ?: own;
+}
 static NSDictionary *auth_load(void) {   // under g_auth_mu
     if (g_auth) return g_auth;
     if ((g_auth = auth_parse(auth_read_fd()))) return g_auth;
-    NSMutableDictionary *q = keychain_item(); CFTypeRef out = NULL;
-    q[(id)kSecReturnData] = @YES;
-    OSStatus s = SecItemCopyMatching((__bridge CFDictionaryRef)q, &out);
-    if (s == errSecSuccess) g_auth = auth_parse(CFBridgingRelease(out));
-    else if (s != errSecItemNotFound) WRED("the keychain did not give the sign-in (error %d)", (int)s);
-    return g_auth;
+    BOOL failed;
+    return g_auth = keychain_auth(&failed);
 }
 static BOOL usable(NSURL *u) {   // https, or http to this machine itself (the tests): the password goes with every request
     if (!u.host.length) return NO;
@@ -79,18 +128,27 @@ int ss_webdav_auth_save(const char *folder, const char *user, const char *passwo
     @autoreleasepool {
         if (!folder || !user || !password || !usable([NSURL URLWithString:@(folder)])) return errSecParam;
         NSDictionary *a = @{@"folder": @(folder), @"user": @(user), @"password": @(password)};
-        NSData *data = [NSJSONSerialization dataWithJSONObject:a options:0 error:nil];
-        NSMutableDictionary *q = keychain_item();
-        SecItemDelete((__bridge CFDictionaryRef)q);
-        q[(id)kSecValueData] = data;
-        q[(id)kSecAttrLabel] = @"nxnative cloud saves (Nextcloud)";
-#if !TARGET_OS_OSX
-        q[(id)kSecAttrAccessible] = (id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;   // a send may run in the background with the screen locked
-#endif
-        OSStatus s = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+        OSStatus s = item_write_shared(a);
         if (s != errSecSuccess) { WRED("the keychain did not take the sign-in (error %d)", (int)s); return (int)s; }
+        SecItemDelete((__bridge CFDictionaryRef)keychain_item(OWN));
         pthread_mutex_lock(&g_auth_mu); g_auth = a; g_refused = NO; pthread_mutex_unlock(&g_auth_mu);
         return 0;
+    }
+}
+
+static int g_fd_ours;   // DM_SAVE_SYNC_AUTH_FD is the one hand_over set
+void ss_webdav_refresh(void) {
+    if (getenv("DM_SAVE_SYNC_AUTH_FD") && !g_fd_ours) return;   // a sign-in handed to this program
+    @autoreleasepool {
+        BOOL failed;
+        pthread_mutex_lock(&g_auth_mu);
+        NSDictionary *a = keychain_auth(&failed);
+        if (!failed && a != g_auth && ![a isEqual:g_auth]) { g_auth = a; g_refused = NO; }
+        pthread_mutex_unlock(&g_auth_mu);
+        if (failed) return;   // locked, or the player refused: what is known stays
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults; NSString *was = [d stringForKey:kFolder];
+        if (a && ![a[@"folder"] isEqual:was]) [d setObject:a[@"folder"] forKey:kFolder];
+        else if (!a && was) { [d removeObjectForKey:kFolder]; WLOG("signed out"); }
     }
 }
 
@@ -106,7 +164,7 @@ static void hand_over(void) {
         if (fd < 0) { WRED("cannot pass the sign-in to the game (errno=%d)", errno); return; }
         unlink(p);
         if (write(fd, d.bytes, d.length) != (ssize_t)d.length) { WRED("cannot pass the sign-in to the game (errno=%d)", errno); close(fd); return; }
-        snprintf(num, sizeof num, "%d", fd); setenv("DM_SAVE_SYNC_AUTH_FD", num, 1);
+        snprintf(num, sizeof num, "%d", fd); setenv("DM_SAVE_SYNC_AUTH_FD", num, 1); g_fd_ours = 1;
     }
 }
 #endif
@@ -116,7 +174,8 @@ int ss_webdav_env(int from_folder) {
     @autoreleasepool {
         const char *now = getenv("DM_SAVE_SYNC");
         if (!now || ours || from_folder) {
-            NSString *a = [NSUserDefaults.standardUserDefaults stringForKey:@"cloudSaves.nextcloud"];
+            ss_webdav_refresh();
+            NSString *a = [NSUserDefaults.standardUserDefaults stringForKey:kFolder];
             if (a.length) { setenv("DM_SAVE_SYNC", a.UTF8String, 1); ours = 1; WLOG("cloud saves through %s", [NSURL URLWithString:a].host.UTF8String ?: "?"); }
             else if (ours) { unsetenv("DM_SAVE_SYNC"); ours = 0; }   // signed out since
         }
@@ -264,20 +323,27 @@ int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expec
     }
 }
 
+static void revoke_password(NSDictionary *a) {
+    NSRange dav = [a[@"folder"] rangeOfString:@"/remote.php/"];
+    if (!a || dav.location == NSNotFound) return;
+    NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[[a[@"folder"] substringToIndex:dav.location] stringByAppendingString:@"/ocs/v2.php/core/apppassword"]]];
+    q.HTTPMethod = @"DELETE";
+    [q setValue:basic(a) forHTTPHeaderField:@"Authorization"];
+    [q setValue:@"true" forHTTPHeaderField:@"OCS-APIRequest"];
+    [[session() dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+        if (e || ((NSHTTPURLResponse *)r).statusCode != 200) WLOG("the server did not revoke the app password; it can be removed under Settings > Security");
+    }] resume];
+}
 void ss_webdav_auth_forget(void) {
     @autoreleasepool {
+        BOOL failed = NO;
         pthread_mutex_lock(&g_auth_mu);
-        NSDictionary *a = auth_load(); g_auth = nil; g_refused = NO;
+        NSDictionary *own = item_read(OWN, &failed), *shared = item_read(SHARED, &failed);
+        g_auth = nil; g_refused = NO;
+        SecItemDelete((__bridge CFDictionaryRef)keychain_item(OWN)); SecItemDelete((__bridge CFDictionaryRef)keychain_item(SHARED));
         pthread_mutex_unlock(&g_auth_mu);
-        SecItemDelete((__bridge CFDictionaryRef)keychain_item());
-        NSRange dav = [a[@"folder"] rangeOfString:@"/remote.php/"];
-        if (!a || dav.location == NSNotFound) return;
-        NSMutableURLRequest *q = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[[a[@"folder"] substringToIndex:dav.location] stringByAppendingString:@"/ocs/v2.php/core/apppassword"]]];
-        q.HTTPMethod = @"DELETE";
-        [q setValue:basic(a) forHTTPHeaderField:@"Authorization"];
-        [q setValue:@"true" forHTTPHeaderField:@"OCS-APIRequest"];
-        [[session() dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-            if (e || ((NSHTTPURLResponse *)r).statusCode != 200) WLOG("the server did not revoke the app password; it can be removed under Settings > Security");
-        }] resume];
+        if (g_fd_ours) { unsetenv("DM_SAVE_SYNC_AUTH_FD"); g_fd_ours = 0; }
+        revoke_password(shared);
+        if (![own isEqual:shared]) revoke_password(own);
     }
 }

@@ -385,6 +385,7 @@ int main(int argc, char **argv) {
     int window = !(getenv("DM_LAUNCHER") && !strcmp(getenv("DM_LAUNCHER"), "0"));
     for (int i = 1; i < argc; i++) if (!strcmp(argv[i], "--no-launcher")) window = 0;
     if (!window) fprintf(stderr, "launcher: no settings window (DM_LAUNCHER=0 or --no-launcher)\n");
+    ss_webdav_refresh();   // a Nextcloud sign-in made in another game, before the cloud check
     if (!dm_mac_launcher(window)) return 0;   // Quit: no game
     saved_controls();
     int active_user = account_user();

@@ -6,9 +6,18 @@ This fork adds one thing to [nxnative](https://github.com/seedds/nxnative): a ga
 
 1. In the launcher, under **Cloud saves**, press **Sign In…** in the **Nextcloud** row and enter the server's `https` address.
 2. The server's own sign-in page opens, on iPhone and iPad in a window over the launcher, on the Mac in the browser. Sign in and grant access. The window closes by itself, and the row shows the server's name.
-3. Do the same on each device, with the same account, once per game (each game is an app of its own).
+3. Do the same on each device, with the same account. Once per device is enough: the other nxnative games there use the same sign-in, and a game you install later is signed in from its first start.
 
-The app gets an app password of its own, kept in the device's keychain. Your account's password never reaches it. **Sign Out** removes the app password here and asks the server to revoke it; it is also listed in Nextcloud under Settings › Security.
+The games get an app password of their own, kept in the device's keychain. Your account's password never reaches them. **Sign Out of All Games** removes the app password from this device for every game and asks the server to revoke it; it is also listed in Nextcloud under Settings › Security.
+
+### Which games share it
+
+Games signed by the same developer team, built with this version of the fork or a newer one:
+
+- **iPhone, iPad:** the Xcode project (`--prepare-xcode`) asks for the keychain group `org.nxnative.shared`. An unsigned IPA cannot name the team that will sign it, so each of those games has a sign-in of its own, as has a project made with its own `DM_ENTITLEMENTS`.
+- **Mac:** with a signing identity that has a team, such as Developer ID. For an ad-hoc signed app macOS asks once per game whether it may use the item; choose **Always Allow**.
+
+A game that was signed in with an earlier version keeps its sign-in: at its first start after the update it becomes the one for all games. When there is one already, the game takes that one if it is for the same folder; if it is for another server or account, the game stays with its own until you sign in again or sign out in it.
 
 While you are signed in, the folder chosen in **Cloud saves** is not used. When saves come in and go out, what **Play** asks when both devices changed, and the backups are the same as with iCloud Drive ([Cloud saves](settings.md#cloud-saves)).
 
@@ -37,14 +46,15 @@ The download gives the file's ETag. The upload sends it back as `If-Match` (or `
 git fetch upstream main && git merge upstream/main
 ```
 
-Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,m}`, `dm/ios/Sources/NextcloudSignIn.swift`, their tests (`dm/host/tests/t_save_sync_webdav.m`, `test_save_sync_webdav.py`) and this page. The other files only call in, mostly one line each:
+Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,m}`, `dm/ios/Sources/NextcloudSignIn.swift`, their tests (`dm/host/tests/t_save_sync_webdav.m`, `t_webdav_account.m`, `test_save_sync_webdav.py`) and this page. The other files only call in, mostly one line each:
 
 | File | Change |
 |---|---|
 | `dm/host/save_sync.h` | `etag` in `ss_cloud_id` |
 | `dm/host/save_sync.c` | no local folder is made for an address |
 | `dm/host/save_sync_apple.m` | fetch and store hand an address over |
-| `dm/ios/Sources/CloudSaves.m`, `dm/mac/launcher.c` | `ss_webdav_env` sets `DM_SAVE_SYNC` |
+| `dm/ios/Sources/CloudSaves.m`, `dm/mac/launcher.c` | `ss_webdav_env` sets `DM_SAVE_SYNC`; on the Mac also `ss_webdav_refresh` before the window |
+| `dm/ios/tools/build_ipa.sh`, `dm/ios/tests/test_entitlements.py` | the keychain group in the Xcode project's entitlements |
 | `dm/ios/Sources/Launcher.swift`, `dm/mac/Launcher.swift` | the Nextcloud row; on iOS also the sign-in's sheet on the outermost view, which outlives a turn of the layout |
 | `dm/ios/Sources/SaveSyncReport.swift` | the dialogs name the cloud in use |
 | `dm/host/Makefile`, `dm/mac/pack_app.py`, test lists, `docs/env_switches.tsv`, `dm/tools/impact_map.tsv` | the new files are listed |
@@ -52,5 +62,5 @@ Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,
 After a merge, run:
 
 ```bash
-python3 dm/host/tests/test_save_sync_webdav.py && make -C dm/host/tests save-sync GAME=0100000000010000 && python3 -m unittest dm/ios/tests/test_launcher_storage.py
+python3 dm/host/tests/test_save_sync_webdav.py && make -C dm/host/tests save-sync GAME=0100000000010000 && python3 -m unittest dm/ios/tests/test_launcher_storage.py dm/ios/tests/test_entitlements.py
 ```
