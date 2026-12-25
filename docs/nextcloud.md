@@ -44,6 +44,12 @@ Devices need not be updated at the same time. One that still has the earlier ver
 
 Delete `nxnative Saves` only once every device has a version with the new folder and has started each game once.
 
+## When Play asks
+
+The question marks which save is newer and gives both dates. The one you pick becomes the save for all your devices, and the other is kept in the backups of the device you picked on.
+
+Besides two saves that both changed, Play also asks when another save was picked elsewhere that is older than the one here. With iCloud Drive that older save comes in without a question.
+
 ## How a save is kept from being overwritten
 
 The download gives the file's ETag. The upload sends it back as `If-Match` (or `If-None-Match: *` when there was no save), and the server refuses it (412) when the file changed meanwhile. The next start then decides between the two saves. An answer that is not a file of the server (a login page, maintenance, a redirect) never counts as a save.
@@ -70,7 +76,7 @@ Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,
 | `dm/ios/Sources/CloudSaves.m`, `dm/mac/launcher.c` | `ss_webdav_env` sets `DM_SAVE_SYNC`; on the Mac also `ss_webdav_refresh` before the window |
 | `dm/ios/tools/build_ipa.sh`, `dm/ios/tests/test_entitlements.py` | the keychain group in the Xcode project's entitlements |
 | `dm/ios/Sources/Launcher.swift`, `dm/mac/Launcher.swift` | the Nextcloud row; on iOS also the sign-in's sheet on the outermost view, which outlives a turn of the layout |
-| `dm/ios/Sources/SaveSyncReport.swift` | the dialogs name the cloud in use |
+| `dm/ios/Sources/SaveSyncReport.swift` | the dialogs name the cloud in use and this device, and say which save is newer |
 | `dm/host/Makefile`, `dm/mac/pack_app.py`, test lists, `docs/env_switches.tsv`, `dm/tools/impact_map.tsv` | the new files are listed |
 
 After a merge, run:

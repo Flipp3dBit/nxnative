@@ -2,6 +2,9 @@
 // Shared by the iPhone launcher (Launcher.swift) and the Mac's (dm/mac/Launcher.swift; dm/mac/pack_app.py swift_sources); each calls the C function its own way and asks
 // with its own dialogs. The answer goes to the host as DM_SAVE_SYNC_CHOICE (docs/frontends.md, The cloud saves folder).
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 struct SaveSyncReport {
     /// How long the cloud's file may take to come (an iCloud download) before the launcher says it did not; the player can play without it meanwhile
@@ -56,8 +59,7 @@ struct SaveSyncReport {
 
     private static func when(_ d: Date) -> String {
         let f = DateFormatter()
-        f.doesRelativeDateFormatting = true
-        f.dateStyle = .short
+        f.dateStyle = .medium   // the date itself: "yesterday" beside a date is hard to compare
         f.timeStyle = .short
         return f.string(from: d)
     }
@@ -71,23 +73,41 @@ struct SaveSyncReport {
         return cloudDevice.isEmpty ? "another device" : cloudDevice
     }
 
-    /// `here`: "iPhone" or "Mac"
-    func localLabel(here: String) -> String { "This \(here)'s: \(Self.when(localSaved)), \(Self.size(localSize))" }
-    var cloudLabel: String { "The \(cloudDeviceKind)'s in \(Nextcloud.service): \(Self.when(cloudSaved)), \(Self.size(cloudSize))" }
+    /// The launchers' `here` is "iPhone" or "Mac"; an iPad runs the iPhone's launcher
+    private static func device(_ here: String) -> String {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad { return "iPad" }
+        #endif
+        return here
+    }
+    private static func age(_ a: Date, _ b: Date) -> String { a == b ? "" : a > b ? " (newer)" : " (older)" }
+    private static func short(_ d: Date) -> String {   // no year: a button has one line on an iPhone; the message has the whole date
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMdjmm")
+        return f.string(from: d)
+    }
+
+    func localLabel(here: String) -> String { "This \(Self.device(here))\(Self.age(localSaved, cloudSaved)): \(Self.short(localSaved))" }
+    var cloudLabel: String { "\(Nextcloud.service), from \(cloudDeviceKind)\(Self.age(cloudSaved, localSaved)): \(Self.short(cloudSaved))" }
     static let chooseTitle = "Which save do you want to play?"
     func chooseMessage(here: String) -> String {
-        "Both this \(here)'s save and the one in \(Nextcloud.service) changed since they were last the same. The newer one is not always the one with more progress: "
-            + "a new game saved a minute later is newer. The one you don't pick is kept in the save's backups folder."
+        let here = Self.device(here)
+        return "On this \(here): \(Self.when(localSaved)), \(Self.size(localSize))\(Self.age(localSaved, cloudSaved))\n"
+            + "In \(Nextcloud.service), from \(cloudDeviceKind): \(Self.when(cloudSaved)), \(Self.size(cloudSize))\(Self.age(cloudSaved, localSaved))\n\n"
+            + "The one you pick becomes the save for all your devices. The other is kept in this \(here)'s backups folder. Newer is not always more progress."
     }
     static let missingTitle = "No cloud save found"
     /// Short: on a landscape iPhone the dialog is a popover, and a longer text pushed the buttons out of view
     func missingMessage(here: String) -> String {
-        "This \(here) synced a save here before, but \(Nextcloud.service) shows none now: not listed yet (often after choosing the folder again), or removed. "
+        let here = Self.device(here)
+        return "This \(here) synced a save here before, but \(Nextcloud.service) shows none now: not listed yet (often after choosing the folder again), or removed. "
             + "Sending replaces any save \(Nextcloud.service) has not shown yet."
     }
-    func sendLabel(here: String) -> String { "Send This \(here)'s Save" }
+    func sendLabel(here: String) -> String { "Send This \(Self.device(here))'s Save" }
     static let unreadableTitle = "The cloud save didn't come"
+    func playLabel(here: String) -> String { "Play This \(Self.device(here))'s Save" }
     func unreadableMessage(here: String) -> String {
+        let here = Self.device(here)
         if let text = Nextcloud.unreadable(here: here) { return text }
         return "iCloud didn't deliver this game's save in \(Self.waitMs / 1000) seconds. If you play this \(here)'s save now, it is not sent to iCloud "
             + "until it has been compared with the cloud's at a later start."

@@ -92,7 +92,7 @@ class WebDAV(unittest.TestCase):
         self.assertEqual(self.run_as('mac', 'send'), '1', self.err)   # makes both folders
         self.assertIn(f'{NEW}/{TITLE}', self.s.dirs); self.assertNotIn(ROOT, self.s.dirs)
         self.assertEqual(self.run_as('phone', 'play'), '0 1', self.err)
-        self.assertEqual(self.read('phone'), 'one')
+        self.assertEqual(self.read('phone'), 'one'); self.assertEqual(self.report('phone')['saved'], '1000')   # when it was saved, not when it came
         self.write('phone', 'two', 2000)
         self.assertEqual(self.run_as('phone', 'play'), '0 1', self.err)
         self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
@@ -118,6 +118,28 @@ class WebDAV(unittest.TestCase):
         chash = dict(kv.split('=', 1) for kv in report.split())['chash']
         self.assertEqual(self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE=f'local:{chash}'), '0 1', self.err)
         self.assertNotEqual(self.s.files[SAVE], cloud)
+
+    def test_an_older_save_picked_elsewhere_is_asked_about_where_the_newer_one_is(self):
+        self.write('phone', 'newer', 5000); self.run_as('phone', 'play'); self.write('pad', 'older', 1000)
+        self.choose('pad', 'local'); self.assertEqual(self.newest(), 'older')
+        self.assertEqual(self.report('phone')['conflict'], '1')
+        self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual((self.read('phone'), self.newest()), ('newer', 'older'))
+        self.choose('phone', 'local'); self.assertEqual(self.newest(), 'newer', self.err)
+        self.assertEqual(self.report('pad')['conflict'], '0'); self.run_as('pad', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('pad'), 'newer')
+
+    def test_an_older_save_can_be_taken_everywhere(self):
+        self.write('phone', 'newer', 5000); self.run_as('phone', 'play'); self.write('pad', 'older', 1000); self.choose('pad', 'local')
+        self.choose('phone', 'cloud'); self.assertEqual(self.read('phone'), 'older'); self.assertIn('newer', self.backups('phone'))
+        self.assertEqual((self.report('phone')['conflict'], self.report('pad')['conflict']), ('0', '0'))
+
+    def test_the_older_save_picked_during_the_move(self):   # the old folder has the phone's newer save, and the pad's older one is picked
+        self.write('pad', 'one', 1000); self.early('pad'); self.early('phone'); self.write('phone', 'newer', 5000); self.early('phone'); self.write('pad', 'older', 2000)
+        self.choose('pad', 'local'); self.assertEqual(self.newest(), 'older')
+        self.assertEqual(self.report('phone')['conflict'], '1'); self.choose('phone', 'local'); self.assertEqual(self.newest(), 'newer', self.err)
+
+    def test_a_newer_save_still_comes_in_without_a_question(self):
+        self.write('mac', 'one', 1000); self.run_as('mac', 'play'); self.run_as('phone', 'play'); self.write('phone', 'two', 2000); self.run_as('phone', 'play')
+        self.assertEqual(self.report('mac')['conflict'], '0'); self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('mac'), 'two')
 
     def test_a_save_that_changed_since_the_fetch_is_not_replaced(self):
         f = self.tmp / 'x'; f.write_bytes(b'data'); url = f'{self.url}/{TITLE}/save.dmsync'
@@ -237,7 +259,8 @@ class WebDAV(unittest.TestCase):
         self.moved(); self.early('pad'); self.write('mac', 'mac', 3000); self.run_as('mac', 'play'); self.write('phone', 'phone', 2000); self.early('phone')
         self.assertEqual(self.run_as('pad', 'play', DM_SAVE_SYNC_CHOICE='ask'), '0 1', self.err); self.assertEqual(self.read('pad'), 'mac')
         self.assertEqual(self.report('pad')['conflict'], '1'); self.choose('pad', 'cloud')
-        self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual((self.read('pad'), self.read('mac'), self.newest()), ('phone',) * 3)
+        self.assertEqual(self.report('mac')['conflict'], '1'); self.choose('mac', 'cloud')   # the phone's is older than the mac's: asked there too
+        self.assertEqual((self.read('pad'), self.read('mac'), self.newest()), ('phone',) * 3)
 
     def test_two_devices_moving_at_once(self):
         self.write('mac', 'one', 1000); self.early('mac'); self.early('phone'); self.write('phone', 'phone', 2000); self.early('phone', 'report')

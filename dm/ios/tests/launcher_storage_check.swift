@@ -237,6 +237,8 @@ private func gzipTest(_ text: String) -> Data {
         let lh = String(repeating: "a", count: 32), ch = String(repeating: "b", count: 32)
         let both = SaveSyncReport(line: "sync=1 cloud=1 local=\(lh) saved=1 files=1 size=1 chash=\(ch) csaved=2 cfiles=1 csize=1 cdevice=iPhone17,1 sametitle=1 conflict=1 pull=0")!
         expect(SaveSyncReport.step(both) == .choose && both.localChoice == "local:" + ch && both.cloudChoice == "cloud:" + ch, "both changed: local:<cloud's hash> and cloud:<cloud's hash>")
+        expect(both.localLabel(here: "Mac").contains("(older)") && both.cloudLabel.contains("(newer)") && (both.chooseMessage(here: "Mac").contains("1970") || both.chooseMessage(here: "Mac").contains("1969")), "the choices say which save is newer, with the date")
+        expect(both.chooseMessage(here: "Mac").contains("In iCloud, from iPhone") && both.chooseMessage(here: "Mac").contains("all your devices"), "the question names the newer save and what the choice does")
         let none = SaveSyncReport(line: "sync=1 cloud=0 local=\(lh) saved=1 files=1 size=1 chash=- csaved=0 cfiles=0 csize=0 cdevice=- sametitle=1 conflict=0 pull=0")!
         expect(SaveSyncReport.step(none) == .play("ask") && none.localChoice == "local:none", "no cloud save and never synced: ask, local:none")
         let missing = SaveSyncReport(line: "sync=1 cloud=0 local=\(lh) saved=1 files=1 size=1 chash=- csaved=0 cfiles=0 csize=0 cdevice=- sametitle=1 conflict=1 pull=0")!
@@ -254,7 +256,7 @@ private func gzipTest(_ text: String) -> Data {
         d.removeObject(forKey: Nextcloud.key); d.removeObject(forKey: "cloudSaves.folder")
         expect(both.cloudLabel.contains("iCloud") && both.unreadableMessage(here: "Mac").contains("iCloud"), "the dialogs say iCloud with a folder")
         setenv("DM_SAVE_SYNC", ncFolder, 1)
-        expect(both.cloudLabel.contains("in Nextcloud") && !both.unreadableMessage(here: "Mac").contains("iCloud"), "and Nextcloud with an account")
+        expect(both.cloudLabel.hasPrefix("Nextcloud, from iPhone") && !both.unreadableMessage(here: "Mac").contains("iCloud"), "and Nextcloud with an account")
         unsetenv("DM_SAVE_SYNC")
         // A value hidden for this game (settings.tsv ?: Game's HDR for a game without nn::vi::QueryDisplayHdrStatus) is not listed: a saved one loads the default, and choose (the
         // path of the in-game menu's live settings, which do not include HDR) refuses it
