@@ -81,14 +81,14 @@ struct SaveSyncReport {
         return here
     }
     private static func age(_ a: Date, _ b: Date) -> String { a == b ? "" : a > b ? " (newer)" : " (older)" }
-    private static func short(_ d: Date) -> String {   // no year: a button has one line on an iPhone; the message has the whole date
+    private static func short(_ d: Date) -> String {   // no year: a button has one short line, on an iPad too; the message has the whole date and the device
         let f = DateFormatter()
         f.setLocalizedDateFormatFromTemplate("MMMdjmm")
         return f.string(from: d)
     }
 
     func localLabel(here: String) -> String { "This \(Self.device(here))\(Self.age(localSaved, cloudSaved)): \(Self.short(localSaved))" }
-    var cloudLabel: String { "\(Nextcloud.service), from \(cloudDeviceKind)\(Self.age(cloudSaved, localSaved)): \(Self.short(cloudSaved))" }
+    var cloudLabel: String { "\(Nextcloud.service)\(Self.age(cloudSaved, localSaved)): \(Self.short(cloudSaved))" }
     static let chooseTitle = "Which save do you want to play?"
     func chooseMessage(here: String) -> String {
         let here = Self.device(here)

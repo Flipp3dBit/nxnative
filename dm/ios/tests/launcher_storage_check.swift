@@ -256,7 +256,7 @@ private func gzipTest(_ text: String) -> Data {
         d.removeObject(forKey: Nextcloud.key); d.removeObject(forKey: "cloudSaves.folder")
         expect(both.cloudLabel.contains("iCloud") && both.unreadableMessage(here: "Mac").contains("iCloud"), "the dialogs say iCloud with a folder")
         setenv("DM_SAVE_SYNC", ncFolder, 1)
-        expect(both.cloudLabel.hasPrefix("Nextcloud, from iPhone") && !both.unreadableMessage(here: "Mac").contains("iCloud"), "and Nextcloud with an account")
+        expect(both.cloudLabel.hasPrefix("Nextcloud (newer)") && !both.unreadableMessage(here: "Mac").contains("iCloud"), "and Nextcloud with an account")
         unsetenv("DM_SAVE_SYNC")
         // A value hidden for this game (settings.tsv ?: Game's HDR for a game without nn::vi::QueryDisplayHdrStatus) is not listed: a saved one loads the default, and choose (the
         // path of the in-game menu's live settings, which do not include HDR) refuses it
