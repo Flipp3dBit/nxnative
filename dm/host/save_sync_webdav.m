@@ -1,5 +1,5 @@
 // Cloud saves on a Nextcloud server: see save_sync_webdav.h. Which save wins, the backups and the packed file are save_sync.c's, the same as with iCloud Drive; this file only
-// carries save.dmsync to and from <folder>/<title ID>/ and writes save.txt beside it, a description for people (write_note).
+// carries save.dmsync to and from EmuMadeNative/Switch/<title ID>/ (The move, below) and writes save.txt beside it, a description for people (write_note).
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 #include <TargetConditionals.h>
@@ -215,6 +215,7 @@ static NSMutableURLRequest *request(NSString *method, NSURL *url) {   // nil: no
     [q setValue:@"identity" forHTTPHeaderField:@"Accept-Encoding"];   // a server that compresses changes the ETag (Apache's "-gzip")
     return q;
 }
+static _Thread_local CFAbsoluteTime t_until;   // when not 0, the requests of this thread end by then (settle: the game's start waits for them)
 // The status (0: no answer). body: a file to send; into: where the answer's contents go when the status is 200
 static int perform(NSURLRequest *q, NSURL *body, const char *into, NSHTTPURLResponse **answer) {
     if (!q) { errno = EACCES; return 0; }
@@ -242,7 +243,8 @@ static int perform(NSURLRequest *q, NSURL *body, const char *into, NSHTTPURLResp
         t = [session() dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) { ended(r, e); dispatch_semaphore_signal(sem); }];
     }
     [t resume];
-    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);   // the session's own limits end it (IDLE_S, TOTAL_S)
+    if (t_until && dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(MAX(t_until - CFAbsoluteTimeGetCurrent(), 0) * NSEC_PER_SEC)))) { [t cancel]; dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER); }
+    else if (!t_until) dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);   // the session's own limits end it (IDLE_S, TOTAL_S)
     if (status == 401) { pthread_mutex_lock(&g_auth_mu); g_refused = YES; pthread_mutex_unlock(&g_auth_mu); WRED("the server refused the sign-in: sign in again in the launcher's Cloud saves"); }
     if (answer) *answer = resp;
     errno = status ? (status == 401 || status == 403 ? EACCES : EIO) : err;
@@ -257,11 +259,10 @@ static BOOL etag_of(NSHTTPURLResponse *r, char *out, size_t n) {
     return YES;
 }
 
-int ss_webdav_fetch(const char *url, const char *local, ss_cloud_id *id) {
+static int get(NSURL *url, const char *local, ss_cloud_id *id) {   // 1 = there, 0 = none, -1 = failed
     @autoreleasepool {
-        if (id) memset(id, 0, sizeof *id);
         NSHTTPURLResponse *r = nil; char etag[sizeof id->etag];
-        int s = perform(request(@"GET", [NSURL URLWithString:@(url)]), nil, local, &r);
+        int s = perform(request(@"GET", url), nil, local, &r);
         if (s == 404) return 0;
         if (s != 200) { int e = errno; if (s) WLOG("reading the save failed (HTTP %d)", s); errno = e; return -1; }
         // An answer with no ETag is not the WebDAV server's (a login or maintenance page): taken as a save it would read as a damaged one, which is replaced
@@ -304,10 +305,9 @@ static void write_note(const char *local, NSURL *save, NSString *etag) {
     if (s < 200 || s > 299) WLOG("the save is sent, but its description (save.txt) is not (HTTP %d)", s);
 }
 
-int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expected) {
+static int put(const char *local, NSURL *u, const ss_cloud_id *expected) {
     @autoreleasepool {
-        if (!local || !url || !expected || (expected->present && !*expected->etag)) { errno = EINVAL; return SS_STORE_ERR; }
-        NSURL *u = [NSURL URLWithString:@(url)];
+        if (!local || !u || !expected || (expected->present && !*expected->etag)) { errno = EINVAL; return SS_STORE_ERR; }
         NSMutableURLRequest *q = request(@"PUT", u);
         [q setValue:@"application/octet-stream" forHTTPHeaderField:@"Content-Type"];
         if (expected->present) [q setValue:@(expected->etag) forHTTPHeaderField:@"If-Match"];
@@ -320,6 +320,106 @@ int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expec
         char etag[128];
         write_note(local, u, etag_of(r, etag, sizeof etag) ? @(etag) : nil);
         return SS_STORE_OK;
+    }
+}
+
+// ---------- The move ----------
+// Earlier versions keep the saves in "nxnative Saves/<title ID>"; this one in "EmuMadeNative/Switch/<title ID>". The sign-in and the preference go on naming the old folder, since
+// games of both versions on one device share them; in_use turns such an address into the folder in use.
+// The old folder is only read, never written or removed: a device with an earlier version still plays from it and sends to it. <save>.old-folder.json in the new folder says which of
+// its saves is already accounted for there (ETag and hash). One that is not is news, and goes in by itself only when that loses nothing: when the new folder has no save, or still
+// the one that came from there. Each write has the ETag it was compared with as its condition, so of two devices moving at once one finds the other's. When both folders' saves
+// went on, the player decides, on a device that has one of them (ss_cloud_id.fork, save_sync.h); any other device first takes the new folder's as always, and then has one.
+// What a move cut off leaves is a save without its record, which the next fetch, comparing the two hashes, writes.
+#define OLD_FOLDER @"/nxnative%20Saves/"
+#define NEW_FOLDER @"/EmuMadeNative/Switch/"
+#define SETTLE_S 10   // the longest the game's start waits for its answer to reach the server
+
+static NSURL *in_use(const char *url, NSURL **old) {   // *old: the same save in the old folder, nil for a folder that is neither
+    NSString *s = @(url); NSRange r = [s rangeOfString:OLD_FOLDER options:NSBackwardsSearch];
+    *old = r.length ? [NSURL URLWithString:s] : nil;
+    return [NSURL URLWithString:r.length ? [s stringByReplacingCharactersInRange:r withString:NEW_FOLDER] : s];
+}
+static NSURL *record_of(NSURL *save) { return [save.URLByDeletingPathExtension URLByAppendingPathExtension:@"old-folder.json"]; }
+typedef struct { char etag[128], hash[SS_HASH + 1], own[128]; } record;   // the old folder's save, and the record's own ETag: what the next write of it was compared with
+static int record_read(NSURL *save, const char *tmp, record *rec) {   // 0, all "" when there is none; -1: not known now
+    ss_cloud_id id = {0}; int r = get(record_of(save), tmp, &id);
+    memset(rec, 0, sizeof *rec);
+    if (r <= 0) return r;
+    memcpy(rec->own, id.etag, sizeof rec->own);
+    NSData *b = [NSData dataWithContentsOfFile:@(tmp)]; unlink(tmp);
+    NSDictionary *d = b ? [NSJSONSerialization JSONObjectWithData:b options:0 error:nil] : nil;
+    if (![d isKindOfClass:NSDictionary.class] || ![d[@"etag"] isKindOfClass:NSString.class] || ![d[@"hash"] isKindOfClass:NSString.class]) return 0;   // damaged: as none, so at worst the player is asked
+    snprintf(rec->etag, sizeof rec->etag, "%s", [d[@"etag"] UTF8String]); snprintf(rec->hash, sizeof rec->hash, "%s", [d[@"hash"] UTF8String]);
+    return 0;
+}
+static BOOL record_write(NSURL *save, const char *etag, const char *hash, const char *own) {   // only over the record that was read (own; "": none): another device may have a later one
+    NSMutableURLRequest *q = request(@"PUT", record_of(save));
+    [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    if (*own) [q setValue:@(own) forHTTPHeaderField:@"If-Match"]; else [q setValue:@"*" forHTTPHeaderField:@"If-None-Match"];
+    q.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"about": @"The save in the folder 'nxnative Saves' that is already accounted for here. Without this file nxnative asks which save to keep.", @"etag": @(etag), @"hash": @(hash)} options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
+    int s = perform(q, nil, NULL, NULL);
+    if (s < 200 || s > 299) { WLOG("the record of the old folder's save was not written (HTTP %d)", s); return NO; }
+    return YES;
+}
+
+// One look at both folders. As ss_webdav_fetch, or 2: something was moved, look again (which also reads back what was sent)
+static int look(NSURL *u, NSURL *old, const char *local, const char *theirs, const char *base, ss_cloud_id *id) {
+    int r = get(u, local, id);
+    if (r < 0 || !old) return r;
+    NSHTTPURLResponse *h = nil; record rec; char now[128];
+    int s = perform(request(@"HEAD", old), nil, NULL, &h);
+    if (s == 404) return r;
+    if (s != 200 || !etag_of(h, now, sizeof now)) { WLOG("the old folder cannot be read now (HTTP %d)", s); errno = EIO; return -1; }
+    if (record_read(u, theirs, &rec)) return -1;
+    if (!strcmp(rec.etag, now)) return r;
+    ss_cloud_id was = {0}; ss_meta o, n; int g = get(old, theirs, &was);
+    if (g <= 0) return g ? -1 : r;
+    int rr = ss_read(theirs, NULL, &o);
+    if (rr == SS_READ_UNAVAILABLE) return -1;
+    if (rr == SS_READ_MALFORMED || !o.files || strcasecmp(o.title, old.URLByDeletingLastPathComponent.lastPathComponent.UTF8String)) { WRED("the old folder's save is damaged or another game's: left where it is"); return r; }
+    BOOL fork = NO, has_old = !strcmp(base, o.hash);
+    if (r) {
+        if (ss_read(local, NULL, &n) != SS_READ_OK || !n.files) return r;   // save_sync.c's to judge
+        if (!strcmp(n.hash, o.hash) || !strcmp(rec.hash, o.hash)) { record_write(u, was.etag, o.hash, rec.own); return r; }
+        fork = strcmp(rec.hash, n.hash) != 0;
+        if (fork && !has_old && strcmp(base, n.hash)) return r;
+    } else fork = *base && !has_old;   // this device last synced another save: one from the new folder that is gone now, perhaps, and then the old folder's is a step back
+    if (fork) {
+        WLOG("the old folder's save (from %s) and the one last synced here may each have what the other lacks: not decided without the start", o.device);
+        if (!(r && has_old) && rename(theirs, local)) return -1;
+        id->fork = 1; memcpy(id->old_hash, o.hash, sizeof id->old_hash); memcpy(id->old_etag, was.etag, sizeof id->old_etag); memcpy(id->record_etag, rec.own, sizeof id->record_etag);
+        return 1;
+    }
+    s = put(theirs, u, id);
+    if (s == SS_STORE_ERR) { WLOG("the old folder's save could not be copied to the new one; tried again at the next comparison"); return -1; }
+    if (s == SS_STORE_OK) { WLOG("copied the save from the old folder (from %s) to EmuMadeNative/Switch", o.device); record_write(u, was.etag, o.hash, rec.own); }
+    return 2;
+}
+int ss_webdav_fetch(const char *url, const char *local, ss_cloud_id *id) {
+    @autoreleasepool {
+        ss_cloud_id got; char base[SS_HASH + 1] = "", theirs[PATH_MAX]; NSURL *old, *u = in_use(url, &old); int r = 2;
+        if (id) memcpy(base, id->base, sizeof base);
+        snprintf(theirs, sizeof theirs, "%s.old", local);
+        for (int i = 0; i < 4 && r == 2; i++) { memset(&got, 0, sizeof got); r = look(u, old, local, theirs, base, &got); }
+        int e = errno;
+        unlink(theirs);
+        if (r != 1) unlink(local);
+        if (id) { if (r == 1) *id = got; else memset(id, 0, sizeof *id); }
+        errno = r == 2 ? EAGAIN : e;
+        return r == 2 ? -1 : r;
+    }
+}
+int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expected) {
+    @autoreleasepool {
+        if (!url || !expected) { errno = EINVAL; return SS_STORE_ERR; }
+        NSURL *old, *u = in_use(url, &old);
+        if (!expected->fork) return put(local, u, expected);
+        t_until = CFAbsoluteTimeGetCurrent() + SETTLE_S;
+        int r = put(local, u, expected);
+        if (r == SS_STORE_OK && !record_write(u, expected->old_etag, expected->old_hash, expected->record_etag)) r = SS_STORE_ERR;
+        t_until = 0;
+        return r;
     }
 }
 

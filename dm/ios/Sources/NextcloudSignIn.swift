@@ -14,7 +14,10 @@ private func ss_webdav_auth_forget()
 private func ss_webdav_refresh()
 
 enum Nextcloud {
+    /// The folder a sign-in names. The saves themselves are in EmuMadeNative/Switch: the address stays the one earlier versions wrote, for the games of such a version on this
+    /// device, which use it as it is (save_sync_webdav.m, The move)
     static let folderName = "nxnative Saves"
+    static let topFolder = "EmuMadeNative"
 
     static let key = "cloudSaves.nextcloud"
 
@@ -144,10 +147,10 @@ final class NextcloudSignIn: ObservableObject {
         let (account, whoStatus) = try await send(who)
         guard whoStatus == 200, let id = (try? JSONDecoder().decode(Account.self, from: account))?.ocs.data.id else { throw Failure("The server did not name the account (HTTP \(whoStatus)).") }
         let folder = Nextcloud.folder(server: server, userID: id)
-        var make = URLRequest(url: folder)
+        var make = URLRequest(url: folder.deletingLastPathComponent().appendingPathComponent(Nextcloud.topFolder))   // whether the account can be written to; the games make the rest
         make.httpMethod = "MKCOL"; make.setValue(auth, forHTTPHeaderField: "Authorization")
         let (_, made) = try await send(make)
-        guard made == 201 || made == 405 else { throw Failure("The folder \(Nextcloud.folderName) could not be made (HTTP \(made)).") }   // 405: it is there
+        guard made == 201 || made == 405 else { throw Failure("The folder \(Nextcloud.topFolder) could not be made (HTTP \(made)).") }   // 405: it is there
         try Task.checkCancellation()
         let kept = ss_webdav_auth_save(folder.absoluteString, granted.loginName, granted.appPassword)
         guard kept == 0 else { throw Failure("The keychain did not take the sign-in (error \(kept)).") }

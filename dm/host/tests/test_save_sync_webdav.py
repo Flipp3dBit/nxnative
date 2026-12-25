@@ -5,14 +5,18 @@ from pathlib import Path
 
 HOST = Path(__file__).resolve().parents[1]
 TITLE = '0100000000010000'
-ROOT = '/remote.php/dav/files/chris/nxnative%20Saves'
-SAVE, NOTE = f'{ROOT}/{TITLE}/save.dmsync', f'{ROOT}/{TITLE}/save.txt'
+HOME = '/remote.php/dav/files/chris'
+ROOT = f'{HOME}/nxnative%20Saves'          # what a sign-in names: the folder of earlier versions
+EARLIER = f'{HOME}/as-earlier-version'     # the same folder under a name the host does not move from: a device with an earlier version
+NEW = f'{HOME}/EmuMadeNative/Switch'
+SAVE, NOTE, RECORD = (f'{NEW}/{TITLE}/save.{x}' for x in ('dmsync', 'txt', 'old-folder.json'))
+OLD = f'{ROOT}/{TITLE}/save.dmsync'
 
 
 class Server(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(('127.0.0.1', 0), Handler)
-        self.files, self.dirs, self.log, self.mode, self.n = {}, {'/remote.php/dav/files/chris'}, [], '', 0
+        self.files, self.dirs, self.log, self.mode, self.n, self.fail, self.hook, self.wrote_old = {}, {HOME}, [], '', 0, None, None, []
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -26,8 +30,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.command != 'HEAD': self.wfile.write(body)
 
     def handle_any(self):
-        s = self.server; body = self.rfile.read(int(self.headers.get('Content-Length') or 0)); p = self.path.rstrip('/')
+        s = self.server; body = self.rfile.read(int(self.headers.get('Content-Length') or 0)); p = self.path.rstrip('/').replace(EARLIER, ROOT)
+        if self.command not in ('GET', 'HEAD') and self.path.startswith(ROOT): s.wrote_old.append((self.command, p))
+        if s.hook: s.hook(self.command, p)
         s.log.append((self.command, p))
+        if s.fail and s.fail(self.command, p): return self.answer(500)
         if s.mode == 'login page': return self.answer(200, b'<html>sign in</html>')
         if s.mode == 'maintenance': return self.answer(503)
         if s.mode == 'redirect': return self.answer(302, Location=f'http://localhost:{s.server_port}/stolen')
@@ -83,7 +90,7 @@ class WebDAV(unittest.TestCase):
     def test_two_devices(self):
         self.write('mac', 'one', 1000)
         self.assertEqual(self.run_as('mac', 'send'), '1', self.err)   # makes both folders
-        self.assertIn(f'{ROOT}/{TITLE}', self.s.dirs)
+        self.assertIn(f'{NEW}/{TITLE}', self.s.dirs); self.assertNotIn(ROOT, self.s.dirs)
         self.assertEqual(self.run_as('phone', 'play'), '0 1', self.err)
         self.assertEqual(self.read('phone'), 'one')
         self.write('phone', 'two', 2000)
@@ -154,6 +161,137 @@ class WebDAV(unittest.TestCase):
         self.assertEqual(env('-cloudSaves.nextcloud', self.url, DM_SAVE_SYNC='0'), '0 0 0')
         self.assertEqual(env(), '0 - 0')
         self.assertEqual(sorted(x.name for x in d.iterdir() if x.name.startswith('nxnative.')), [])   # the sign-in is in no folder
+
+    # ---- the move from "nxnative Saves" to "EmuMadeNative/Switch" ----
+    def early(self, device, cmd='play', **env): return self.run_as(device, cmd, url=self.url.replace(ROOT, EARLIER), **env)
+    def report(self, device): return dict(kv.split('=', 1) for kv in self.run_as(device, 'report').split())
+    def choose(self, device, side): return self.run_as(device, 'play', DM_SAVE_SYNC_CHOICE=f"{side}:{self.report(device)['chash']}")
+    def backups(self, device): return {p.read_text() for p in (self.tmp / device / 'save-backups').glob('*/**/slot.bin')}
+    def newest(self):   # what a device that never played gets
+        d = self.tmp / f'w{len(list(self.tmp.iterdir()))}'
+        self.run_as(d.name, 'play'); return self.read(d.name)
+
+    def moved(self):   # mac and phone synced by the earlier version; mac then has this one
+        self.write('mac', 'one', 1000); self.early('mac'); self.early('phone'); old = self.s.files[OLD]
+        self.assertEqual(self.report('mac')['conflict'], '0'); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+        self.assertEqual((self.s.files[OLD], self.s.files[SAVE][0]), (old, old[0])); self.assertIn(RECORD, self.s.files)
+
+    def forked(self):   # both went on, each in its folder
+        self.moved()
+        self.write('mac', 'mac', 3000); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+        self.write('phone', 'phone', 2000); self.assertEqual(self.early('phone'), '0 1', self.err)
+
+    def tearDown(self): self.assertEqual(self.s.wrote_old, [])   # in every test: only a device with the earlier version writes to the old folder
+
+    def test_move_takes_the_save_along_and_leaves_the_old_folder(self):
+        self.moved()
+        self.write('mac', 'two', 2000); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+        self.assertEqual(self.run_as('phone', 'play'), '0 1', self.err); self.assertEqual(self.read('phone'), 'two')   # the phone updated too
+
+    def test_move_with_an_unsent_save_here_loses_neither(self):
+        self.write('mac', 'one', 1000); self.early('mac'); self.early('phone')
+        self.write('mac', 'mac', 2000); self.write('phone', 'phone', 3000); self.early('mac')
+        self.assertEqual(self.report('phone')['conflict'], '1')
+        self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual((self.read('phone'), self.newest()), ('phone', 'mac'))
+
+    def test_an_earlier_version_that_goes_on_is_followed(self):
+        self.moved()
+        for n in ('two', 'three'):
+            self.write('phone', n, 2000 + len(n)); self.assertEqual(self.early('phone'), '0 1', self.err)
+            self.assertEqual(self.report('mac')['conflict'], '0'); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+            self.assertEqual(self.read('mac'), n); self.assertEqual(self.newest(), n)
+        self.assertIn('one', self.backups('mac'))
+
+    def test_both_folders_went_on_is_asked(self):
+        for side, wins in (('local', 'mac'), ('cloud', 'phone')):
+            with self.subTest(side):
+                self.tearDown(); self.setUp(); self.forked(); before = self.s.files[SAVE]
+                self.assertEqual(self.report('mac')['conflict'], '1')
+                self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask')
+                self.assertEqual((self.read('mac'), self.s.files[SAVE]), ('mac', before))   # no choice: nothing replaced
+                self.write('mac', 'mac', 3000); self.choose('mac', side)
+                self.assertEqual((self.read('mac'), self.newest()), (wins, wins), self.err)
+                self.assertTrue({'mac', 'phone'} <= self.backups('mac') | {self.read('mac')})
+                self.assertEqual(self.report('mac')['conflict'], '0')   # asked once
+                self.run_as('phone', 'report'); self.write('phone', 'later', 5000); self.early('phone')   # and again for what comes after
+                self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertIn(self.read('mac'), (wins, 'later'))
+                if side == 'local': self.assertEqual(self.report('mac')['conflict'], '1')
+
+    def test_unsent_progress_and_a_newer_save_in_the_old_folder(self):
+        self.forked(); self.write('mac', 'mac more', 4000)
+        self.assertEqual(self.run_as('mac', 'send'), '0'); self.assertEqual(self.report('mac')['conflict'], '1')
+        self.choose('mac', 'local'); self.assertEqual((self.read('mac'), self.newest()), ('mac more', 'mac more'), self.err)
+        self.assertIn('phone', self.backups('mac'))
+
+    def test_the_device_with_the_old_folders_save_updates(self):
+        for side, wins in (('local', 'phone'), ('cloud', 'mac')):
+            with self.subTest(side):
+                self.setUp(); self.forked()
+                self.assertEqual(self.report('phone')['conflict'], '1')
+                self.choose('phone', side); self.assertEqual((self.read('phone'), self.newest()), (wins, wins), self.err)
+                self.assertIn('mac' if side == 'local' else 'phone', self.backups('phone'))
+                self.assertEqual(self.report('phone')['conflict'], '0')
+                self.run_as('mac', 'play'); self.assertEqual(self.read('mac'), wins)
+
+    def test_a_third_device_takes_the_new_folder_first_and_is_then_asked(self):
+        self.moved(); self.early('pad'); self.write('mac', 'mac', 3000); self.run_as('mac', 'play'); self.write('phone', 'phone', 2000); self.early('phone')
+        self.assertEqual(self.run_as('pad', 'play', DM_SAVE_SYNC_CHOICE='ask'), '0 1', self.err); self.assertEqual(self.read('pad'), 'mac')
+        self.assertEqual(self.report('pad')['conflict'], '1'); self.choose('pad', 'cloud')
+        self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual((self.read('pad'), self.read('mac'), self.newest()), ('phone',) * 3)
+
+    def test_two_devices_moving_at_once(self):
+        self.write('mac', 'one', 1000); self.early('mac'); self.early('phone'); self.write('phone', 'phone', 2000); self.early('phone', 'report')
+        def other(command, path):   # the phone moves, and plays on, between the mac's look at the new folder and its copy to it
+            if command == 'PUT' and path == SAVE: self.s.hook = None; self.run_as('phone', 'play')
+        self.s.hook = other
+        self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+        self.assertEqual((self.read('mac'), self.newest()), ('phone', 'phone'))
+
+    def test_a_move_cut_off_anywhere_is_finished_by_the_next_start(self):
+        steps = {'old folder': lambda c, p: p == OLD, 'reading it': lambda c, p: c == 'GET' and p == OLD, 'folder': lambda c, p: c == 'MKCOL', 'copy': lambda c, p: c == 'PUT' and p == SAVE,
+                 'record': lambda c, p: c == 'PUT' and p == RECORD, 'reading back': lambda c, p: c == 'GET' and p == SAVE and SAVE in self.s.files}
+        for name, fail in steps.items():
+            with self.subTest(name):
+                self.setUp(); self.write('mac', 'one', 1000); self.early('mac'); old = self.s.files[OLD]
+                self.s.fail = fail; self.assertEqual(self.run_as('mac', 'play').split()[0], '0'); self.assertEqual(self.read('mac'), 'one')
+                self.s.fail = None; self.write('mac', 'two', 2000); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+                self.assertEqual((self.s.files[OLD], self.newest()), (old, 'two')); self.assertIn(RECORD, self.s.files)
+
+    def test_a_choice_that_does_not_arrive_is_asked_again(self):
+        for side in ('local', 'cloud'):
+            for what in (SAVE, RECORD):
+                with self.subTest(side=side, what=what):
+                    self.setUp(); self.forked(); self.s.fail = lambda c, p: c == 'PUT' and p == what
+                    self.choose('mac', side); self.s.fail = None
+                    have = {'mac', 'phone'}; self.assertTrue(have <= self.backups('mac') | {self.read('mac')})
+                    for _ in range(3):
+                        if self.report('mac')['conflict'] == '1': self.choose('mac', 'local')
+                        else: self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask')
+                    self.assertEqual(self.report('mac')['conflict'], '0'); self.assertEqual(self.newest(), 'mac' if side == 'local' else 'phone')
+
+    def test_a_new_folder_that_is_gone_does_not_bring_an_old_save_back(self):
+        for keep in (False, True):   # with its record or without
+            with self.subTest(keep):
+                self.setUp(); self.moved(); self.write('mac', 'two', 2000); self.run_as('mac', 'play')
+                for p in [p for p in self.s.files if p.startswith(NEW) and not (keep and p == RECORD)]: del self.s.files[p]
+                self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('mac'), 'two')
+                r = self.report('mac'); self.assertEqual(r['conflict'], '1')
+                self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='local:' + (r['chash'] if r['cloud'] == '1' else 'none')); self.assertEqual((self.read('mac'), self.newest()), ('two', 'two'), self.err)
+
+    def test_a_device_behind_the_old_folder_is_asked_when_it_moves_first(self):
+        self.write('mac', 'one', 1000); self.early('mac'); self.early('phone'); self.write('phone', 'two', 2000); self.early('phone')
+        self.assertEqual(self.report('mac')['conflict'], '1'); self.choose('mac', 'cloud')
+        self.assertEqual((self.read('mac'), self.newest()), ('two', 'two'), self.err); self.assertEqual(self.report('mac')['conflict'], '0')
+
+    def test_a_record_another_device_wrote_meanwhile_stays(self):
+        self.forked(); c = self.report('mac')['chash']; later = (b'{"about": "", "etag": "x", "hash": "y"}', '"later"')
+        def other(command, path):
+            if command == 'PUT' and path == RECORD: self.s.hook = None; self.s.files[RECORD] = later
+        self.s.hook = other; self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE=f'cloud:{c}'); self.assertEqual(self.s.files[RECORD], later); self.assertEqual(self.read('mac'), 'phone')
+
+    def test_a_damaged_save_in_the_old_folder_is_left_there(self):
+        self.s.dirs |= {ROOT, f'{ROOT}/{TITLE}'}; self.s.files[OLD] = (b'junk', '"j"'); self.write('mac', 'one', 1000)
+        self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err); self.assertEqual((self.s.files[OLD][0], self.newest()), (b'junk', 'one'))
 
 
 if __name__ == '__main__': unittest.main()

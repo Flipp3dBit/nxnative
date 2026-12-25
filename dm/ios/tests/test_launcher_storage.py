@@ -61,7 +61,8 @@ class LauncherStorageTests(unittest.TestCase):
                             '-framework', 'Foundation', '-framework', 'Network'],
                             capture_output=True, text=True, timeout=300)
             self.assertEqual(compile_result.returncode, 0, compile_result.stdout + compile_result.stderr)
-            r = subprocess.run([str(exe), str(tmp / 'launcher.json'), str(tmp / 'launcher_mac.json')], capture_output=True, text=True, timeout=60)
+            # DM_SAVE_SYNC_AUTH_FD: the views then leave this Mac's own Nextcloud sign-in alone (save_sync_webdav.m ss_webdav_refresh)
+            r = subprocess.run([str(exe), str(tmp / 'launcher.json'), str(tmp / 'launcher_mac.json')], capture_output=True, text=True, timeout=60, env={**os.environ, 'DM_SAVE_SYNC_AUTH_FD': '0'})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn('launcher storage: 0 failed', r.stdout)
             self.assertNotIn('launcher: save sync:', r.stderr)

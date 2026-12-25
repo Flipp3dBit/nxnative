@@ -851,9 +851,11 @@ static void deadline(int ms, struct timespec *ts) {
 }
 static int fetch_timed(const char *cloud, const char *local, int ms, ss_cloud_id *id) {   // front_save_sync_fetch's answer, or -1 at the time limit (or with no thread to wait on)
     static _Atomic unsigned seq;
-    if (id) memset(id, 0, sizeof *id);
+    char base[SS_HASH + 1] = "";
+    if (id) { memcpy(base, id->base, sizeof base); memset(id, 0, sizeof *id); }
     fetch_job *j = calloc(1, sizeof *j); pthread_t t;
     if (!j) return -1;
+    memcpy(j->id.base, base, sizeof base);
     pthread_mutex_init(&j->mu, NULL); pthread_cond_init(&j->cv, NULL);
     j->want_id = id != NULL;
     snprintf(j->cloud, sizeof j->cloud, "%s", cloud); snprintf(j->part, sizeof j->part, "%s.%d-%u.part", local, (int)getpid(), atomic_fetch_add(&seq, 1));
@@ -1068,6 +1070,7 @@ static int send_save_user(const char *save, const char *title, const char *cloud
     if (ss_pack_n(snap, title, packed, nfolders, &mine)) { SRED("packing %s failed (errno=%d)", save, errno); goto done; }
     read_base(save, base);
     if (!mine.files || !strcmp(mine.hash, base)) { ok = 1; goto done; }   // no save yet, or the one already in step
+    memcpy(observed.base, base, sizeof base);
     if ((got = fetch_timed(cloud, theirs, FETCH_MS, &observed)) < 0) { SLOG("the cloud's save %s cannot be read now; sending later", cloud); goto done; }
     if (!got && *base) {   // no save in the cloud, though this device synced one there: removed, or not listed yet (iCloud on a folder picked again); the next start decides
         static _Atomic unsigned gone_mask;
@@ -1369,13 +1372,14 @@ static int mount_once_user(const char *save, const char *title, int user, int al
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d): off", tmp, errno); keep_start_copy_n(save, nfolders, NULL); return 0; }   // rm_tree: what an earlier session left
     if (ss_scan_n(save, nfolders, &mine)) { SRED("this device's save %s cannot be read (errno=%d): off", save, errno); return 0; }
     read_base(save, base);
-    int got = fetch_timed(cloud, theirs, FETCH_MS, NULL), both = 0, failed = 0, damaged = 0, pulled = 0, want = 0, pr;
+    ss_cloud_id seen = {0}; memcpy(seen.base, base, sizeof base);
+    int got = fetch_timed(cloud, theirs, FETCH_MS, &seen), both = 0, failed = 0, damaged = 0, pulled = 0, want = 0, pr;
     int rr = got > 0 ? ss_read(theirs, NULL, &other) : SS_READ_OK;
     if (got > 0 && rr == SS_READ_UNAVAILABLE) { SRED("the cloud's save %s cannot be verified (errno=%d): not used", cloud, errno); got = -1; }
     else if (got > 0 && rr == SS_READ_MALFORMED) { SRED("the cloud's save %s is damaged: playing on with this device's, which replaces it (the damaged file is kept)", cloud); got = 0; damaged = 1; }
     else if (got > 0 && strcasecmp(other.title, title)) { SRED("the cloud's save %s is %s's, not %s's: not used", cloud, other.title, title); got = -1; }
     if (got < 0) { SLOG("playing on with this device's save; it is not sent until it has been compared with the cloud's"); failed = 1; }
-    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, damaged ? "" : base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
+    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, damaged || seen.fork ? "" : base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
     // The player's choice, for the save it was made on (the cloud's may have changed between the check and this mount)
     const char *now = got > 0 && other.files ? other.hash : "none";
     if ((choice == CH_CLOUD || choice == CH_LOCAL) && got >= 0 && way != SS_KEEP) {
@@ -1393,6 +1397,7 @@ static int mount_once_user(const char *save, const char *title, int user, int al
         }
         write_base(save, other.hash);
         pulled = 1;
+        if (seen.fork && front_save_sync_store(theirs, cloud, &seen) != SS_STORE_OK) SLOG("the choice between the cloud's two saves did not reach it: the next start asks again");
         SLOG("brought in the cloud's save (from %s, saved %s%s)%s%s", other.device, t, choice == CH_CLOUD ? ", the player's choice" : both ? ", the newer of two that both changed" : "", *kept ? "; this device's is kept in " : "", kept);
         break;
     case SS_PUSH:
@@ -1400,6 +1405,8 @@ static int mount_once_user(const char *save, const char *title, int user, int al
         // first and counts as the one last synced; the sender replaces only that one (send_save), not a save another device sends meanwhile
         if (got > 0 && other.files && strcmp(other.hash, base)) {
             if (backup_cloud_restore(save, theirs, &other, kept, sizeof kept)) { SRED("cannot keep the cloud's save before replacing it (errno=%d): not sent", errno); failed = 1; break; }
+            if (seen.fork) write_base(save, "");   // the store puts the save chosen against in the cloud first: cut off after that, this device's must not look like the one last synced
+            if (seen.fork && front_save_sync_store(theirs, cloud, &seen) != SS_STORE_OK) { SLOG("the choice between the cloud's two saves did not reach it: not sent, and the next start asks again"); failed = 1; break; }
             write_base(save, other.hash);
         } else if (damaged && *base) {
             // The cloud's file is damaged: forget the old base so the sender replaces it even if this device's save has not changed since the last sync; a valid cloud save that appears meanwhile is not replaced
@@ -1456,7 +1463,7 @@ static int mount_once(const char *save, const char *title) { return mount_once_u
 int save_sync_report_user(const char *save, const char *title, const char *folder, int user, int wait_ms, char *out, size_t n) {
     char dd[PATH_MAX], cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], dev[64];
     static _Atomic int seq;
-    ss_meta mine, other; int got = -1, both = 0, same = 1, damaged = 0, on;
+    ss_meta mine, other; int got = -1, both = 0, same = 1, damaged = 0, on; ss_cloud_id seen = {0};
     memset(&other, 0, sizeof other); base[0] = 0;
     if (!save || !*save || !title || !*title || !out || !n || user < 0 || user >= SS_USERS) return -1;
     int nfolders = folder_count(user);
@@ -1467,7 +1474,8 @@ int save_sync_report_user(const char *save, const char *title, const char *folde
         snprintf(tmp, sizeof tmp, "%s.sync-tmp", dd);
         snprintf(theirs, sizeof theirs, "%s/report-%d-%d.dmsync", tmp, (int)getpid(), atomic_fetch_add(&seq, 1));
         if (!mkdirs(tmp)) {
-            got = fetch_timed(cloud, theirs, wait_ms > 0 ? wait_ms : FETCH_MS, NULL);
+            memcpy(seen.base, base, sizeof base);
+            got = fetch_timed(cloud, theirs, wait_ms > 0 ? wait_ms : FETCH_MS, &seen);
             if (got > 0) {
                 int rr = ss_read(theirs, NULL, &other);
                 if (rr == SS_READ_UNAVAILABLE) { SRED("the cloud's save %s cannot be verified (errno=%d)", cloud, errno); got = -1; }
@@ -1478,7 +1486,7 @@ int save_sync_report_user(const char *save, const char *title, const char *folde
         if (got > 0 && strcasecmp(other.title, title)) same = 0;
     }
     pull_journal j; int pending = journal_read(dd, &j) != 0;   // a pull that did not finish: what is in place may be half the cloud's, so no comparison is offered;
-    if (got >= 0 && same && !pending) ss_decide(mine.hash, damaged ? "" : base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
+    if (got >= 0 && same && !pending) ss_decide(mine.hash, damaged || seen.fork ? "" : base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
     snprintf(dev, sizeof dev, "%s", other.device); for (char *s = dev; *s; s++) if (*s == ' ' || *s == '=') *s = '_';
     int w = snprintf(out, n, "sync=%d cloud=%d local=%s saved=%lld files=%d size=%lld chash=%s csaved=%lld cfiles=%d csize=%lld cdevice=%s sametitle=%d conflict=%d pull=%d",
                      on, on ? got : 0, *mine.hash ? mine.hash : "-", (long long)mine.saved, mine.files, (long long)mine.bytes,

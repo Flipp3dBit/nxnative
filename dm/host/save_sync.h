@@ -97,6 +97,10 @@ typedef struct {
     int64_t size;
     int64_t mtime_sec, mtime_nsec;
     char etag[128];   // a save on a server (save_sync_webdav.m) is identified by its ETag alone; "" for a file
+    // Two saves in the cloud, one of them in the folder earlier versions use (save_sync_webdav.m, The move); all "" for a file. base goes in: <save>.sync. fork comes out when
+    // neither is known to contain the other: the fetch gave one this device does not have, and the start decides as if this device had never synced. Whatever is decided, it then
+    // hands the fetched save to the store with this id, which settles it: that save is the one in the folder in use, and the old folder's, old_*, counts as seen
+    int fork; char base[SS_HASH + 1], old_hash[SS_HASH + 1], old_etag[128], record_etag[128];
 } ss_cloud_id;
 
 enum { SS_STORE_ERR = -1, SS_STORE_STALE = 0, SS_STORE_OK = 1 };
