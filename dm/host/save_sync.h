@@ -100,7 +100,9 @@ typedef struct {
     // Two saves in the cloud, one of them in the folder earlier versions use (save_sync_webdav.m, The move); all "" for a file. base goes in: <save>.sync. fork comes out when
     // neither is known to contain the other: the fetch gave one this device does not have, and the start decides as if this device had never synced. Whatever is decided, it then
     // hands the fetched save to the store with this id, which settles it: that save is the one in the folder in use, and the old folder's, old_*, counts as seen
-    int fork; char base[SS_HASH + 1], old_hash[SS_HASH + 1], old_etag[128], record_etag[128];
+    // unrelated comes out when nothing says that the cloud's save was played on from base (save_sync_webdav.m, Steps): a device still at base is then asked. from goes to the store: the
+    // save this one was played on from, "" for none
+    int fork, unrelated; char base[SS_HASH + 1], from[SS_HASH + 1], old_hash[SS_HASH + 1], old_etag[128], record_etag[128];
 } ss_cloud_id;
 
 enum { SS_STORE_ERR = -1, SS_STORE_STALE = 0, SS_STORE_OK = 1 };

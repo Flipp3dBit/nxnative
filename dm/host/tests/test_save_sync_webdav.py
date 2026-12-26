@@ -9,7 +9,7 @@ HOME = '/remote.php/dav/files/chris'
 ROOT = f'{HOME}/nxnative%20Saves'          # what a sign-in names: the folder of earlier versions
 EARLIER = f'{HOME}/as-earlier-version'     # the same folder under a name the host does not move from: a device with an earlier version
 NEW = f'{HOME}/EmuMadeNative/Switch'
-SAVE, NOTE, RECORD = (f'{NEW}/{TITLE}/save.{x}' for x in ('dmsync', 'txt', 'old-folder.json'))
+SAVE, NOTE, RECORD, STEPS = (f'{NEW}/{TITLE}/save.{x}' for x in ('dmsync', 'txt', 'old-folder.json', 'steps.json'))
 OLD = f'{ROOT}/{TITLE}/save.dmsync'
 
 
@@ -125,7 +125,8 @@ class WebDAV(unittest.TestCase):
         self.assertEqual(self.report('phone')['conflict'], '1')
         self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual((self.read('phone'), self.newest()), ('newer', 'older'))
         self.choose('phone', 'local'); self.assertEqual(self.newest(), 'newer', self.err)
-        self.assertEqual(self.report('pad')['conflict'], '0'); self.run_as('pad', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('pad'), 'newer')
+        self.assertEqual(self.report('pad')['conflict'], '1'); self.choose('pad', 'cloud'); self.assertEqual(self.read('pad'), 'newer')   # it was picked over the pad's
+        self.write('pad', 'on', 6000); self.assertEqual(self.run_as('pad', 'play'), '0 1'); self.assertEqual(self.report('phone')['conflict'], '0')
 
     def test_an_older_save_can_be_taken_everywhere(self):
         self.write('phone', 'newer', 5000); self.run_as('phone', 'play'); self.write('pad', 'older', 1000); self.choose('pad', 'local')
@@ -140,6 +141,59 @@ class WebDAV(unittest.TestCase):
     def test_a_newer_save_still_comes_in_without_a_question(self):
         self.write('mac', 'one', 1000); self.run_as('mac', 'play'); self.run_as('phone', 'play'); self.write('phone', 'two', 2000); self.run_as('phone', 'play')
         self.assertEqual(self.report('mac')['conflict'], '0'); self.run_as('mac', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('mac'), 'two')
+
+    # ---- steps: which save was played on from which ----
+    def chain(self):   # the phone is at 'one', and the mac has played on twice
+        self.write('mac', 'one', 1000); self.run_as('mac', 'play'); self.run_as('phone', 'play')
+        for n, t in (('two', 2000), ('three', 3000)): self.write('mac', n, t); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
+
+    def test_steps_lead_over_several_saves_whatever_the_dates(self):
+        self.chain(); self.write('mac', 'clock was wrong', 500); self.run_as('mac', 'play')
+        self.assertEqual(len(json.loads(self.s.files[STEPS][0])['steps']), 3); self.assertEqual(self.report('phone')['conflict'], '0')
+        self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('phone'), 'clock was wrong')
+
+    def test_a_newer_save_that_does_not_come_from_here_is_asked_about(self):
+        self.write('phone', 'long played', 1000); self.run_as('phone', 'play'); self.write('pad', 'new game', 9000); self.choose('pad', 'local')
+        self.assertEqual(self.report('phone')['conflict'], '1'); self.run_as('phone', 'play', DM_SAVE_SYNC_CHOICE='ask'); self.assertEqual(self.read('phone'), 'long played')
+
+    def test_a_choice_not_sent_yet_leaves_no_false_step(self):
+        self.chain(); self.write('phone', 'phone', 9000); self.s.fail = lambda c, p: c == 'PUT'
+        self.choose('phone', 'local'); self.s.fail = None; self.assertEqual(self.run_as('phone', 'send'), '1', self.err)
+        ids = {n: self.id_of(n) for n in ('one', 'three', 'phone')}; steps = json.loads(self.s.files[STEPS][0])['steps']
+        self.assertIn([ids['phone'], ids['one']], steps); self.assertNotIn([ids['phone'], ids['three']], steps); self.assertEqual(self.report('mac')['conflict'], '1')
+
+    def id_of(self, text):
+        self.write(f'h {text}', text, 1); return self.report(f'h {text}')['local'][:16]
+
+    def test_steps_that_are_missing_or_damaged_mean_a_question(self):
+        self.chain(); good = self.s.files[STEPS]
+        for bad in (None, (b'{', '"b"'), (b'[]', '"c"'), (b'{"steps": [1, ["a"], [2, 3]]}', '"d"')):
+            with self.subTest(bad):
+                self.s.files.pop(STEPS, None)
+                if bad: self.s.files[STEPS] = bad
+                self.assertEqual(self.report('phone')['conflict'], '1')
+        self.s.files[STEPS] = good; self.assertEqual(self.report('phone')['conflict'], '0')
+
+    def test_steps_that_cannot_be_read_now_take_nothing(self):
+        self.chain(); self.s.fail = lambda c, p: p == STEPS
+        self.assertEqual(self.report('phone')['cloud'], '-1'); self.run_as('phone', 'play'); self.assertEqual(self.read('phone'), 'one')
+
+    def test_a_save_is_not_sent_before_its_step(self):
+        self.chain(); before = self.s.files[SAVE]; self.s.fail = lambda c, p: c == 'PUT' and p == STEPS; self.write('mac', 'four', 4000)
+        self.assertEqual(self.run_as('mac', 'send'), '0'); self.assertEqual(self.s.files[SAVE], before)
+        self.s.fail = None; self.assertEqual(self.run_as('mac', 'send'), '1', self.err); self.assertEqual(self.report('phone')['conflict'], '0')
+
+    def test_a_step_added_meanwhile_stays(self):
+        self.chain(); other = ['a' * 16, 'b' * 16]
+        def add(command, path):
+            if command == 'PUT' and path == STEPS:
+                self.s.hook = None; d = json.loads(self.s.files[STEPS][0]); d['steps'].append(other); self.s.files[STEPS] = (json.dumps(d).encode(), '"other"')
+        self.s.hook = add; self.write('mac', 'four', 4000); self.assertEqual(self.run_as('mac', 'send'), '1', self.err)
+        self.assertIn(other, json.loads(self.s.files[STEPS][0])['steps']); self.assertEqual(self.report('phone')['conflict'], '0')
+
+    def test_steps_in_a_circle_end(self):
+        self.chain(); a, b = self.id_of('three'), 'b' * 16
+        self.s.files[STEPS] = (json.dumps({'steps': [[a, b], [b, a]]}).encode(), '"c"'); self.assertEqual(self.report('phone')['conflict'], '1')
 
     def test_a_save_that_changed_since_the_fetch_is_not_replaced(self):
         f = self.tmp / 'x'; f.write_bytes(b'data'); url = f'{self.url}/{TITLE}/save.dmsync'
@@ -220,8 +274,8 @@ class WebDAV(unittest.TestCase):
         self.moved()
         for n in ('two', 'three'):
             self.write('phone', n, 2000 + len(n)); self.assertEqual(self.early('phone'), '0 1', self.err)
-            self.assertEqual(self.report('mac')['conflict'], '0'); self.assertEqual(self.run_as('mac', 'play'), '0 1', self.err)
-            self.assertEqual(self.read('mac'), n); self.assertEqual(self.newest(), n)
+            self.assertEqual(self.report('mac')['conflict'], '1'); self.choose('mac', 'cloud')   # where it comes from is not known
+            self.assertEqual(self.report('mac')['conflict'], '0'); self.assertEqual(self.read('mac'), n); self.assertEqual(self.newest(), n)
         self.assertIn('one', self.backups('mac'))
 
     def test_both_folders_went_on_is_asked(self):

@@ -50,7 +50,7 @@ enum SaveCheck {
     static func ask(_ r: SaveSyncReport?, cancel: String) -> Outcome {
         switch SaveSyncReport.step(r) {
         case .play(let choice): return .play(choice)
-        case .choose:
+        case .choose, .older:   // .older is the iPhone launcher's own; here the second question is in the loop below
             guard let r else { return .play(nil) }
             let a = NSAlert()
             a.messageText = SaveSyncReport.chooseTitle
@@ -61,10 +61,22 @@ enum SaveCheck {
             a.addButton(withTitle: cancel)
             a.buttons[0].keyEquivalent = ""   // no default: Return must not pick a save (the newer is not always the one to keep)
             a.buttons[2].keyEquivalent = "\u{1b}"
-            switch a.runModal() {
-            case .alertFirstButtonReturn: return .play(r.localChoice)
-            case .alertSecondButtonReturn: return .play(r.cloudChoice)
-            default: return .cancel
+            while true {
+                let choice: String
+                switch a.runModal() {
+                case .alertFirstButtonReturn: choice = r.localChoice
+                case .alertSecondButtonReturn: choice = r.cloudChoice
+                default: return .cancel
+                }
+                if !r.isOlder(choice) { return .play(choice) }
+                let sure = NSAlert()
+                sure.messageText = SaveSyncReport.olderTitle
+                sure.informativeText = r.olderMessage(choice)
+                sure.alertStyle = .warning
+                sure.addButton(withTitle: "Back")
+                sure.addButton(withTitle: SaveSyncReport.olderButton)
+                sure.buttons[1].hasDestructiveAction = true
+                if sure.runModal() == .alertSecondButtonReturn { return .play(choice) }
             }
         case .missing:
             guard let r else { return .play(nil) }

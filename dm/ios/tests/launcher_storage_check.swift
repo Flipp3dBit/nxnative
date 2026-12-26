@@ -239,6 +239,11 @@ private func gzipTest(_ text: String) -> Data {
         expect(SaveSyncReport.step(both) == .choose && both.localChoice == "local:" + ch && both.cloudChoice == "cloud:" + ch, "both changed: local:<cloud's hash> and cloud:<cloud's hash>")
         expect(both.localLabel(here: "Mac").contains("(older)") && both.cloudLabel.contains("(newer)") && (both.chooseMessage(here: "Mac").contains("1970") || both.chooseMessage(here: "Mac").contains("1969")), "the choices say which save is newer, with the date")
         expect(both.chooseMessage(here: "Mac").contains("In iCloud, from iPhone") && both.chooseMessage(here: "Mac").contains("all your devices"), "the question names the newer save and what the choice does")
+        expect(both.isOlder(both.localChoice) && !both.isOlder(both.cloudChoice) && both.olderMessage(both.localChoice).contains("all your devices"), "the older save is asked about once more, the newer one is not")
+        for (l, c, why) in [(5, 5, "equal"), (0, 5, "missing"), (5, Int(Date().timeIntervalSince1970) + 3600, "ahead of the clock")] {
+            let r = SaveSyncReport(line: "sync=1 cloud=1 local=\(lh) saved=\(l) files=1 size=1 chash=\(ch) csaved=\(c) cfiles=1 csize=1 cdevice=iPhone17,1 sametitle=1 conflict=1 pull=0")!
+            expect(!r.isOlder(r.localChoice) && !r.isOlder(r.cloudChoice) && !r.cloudLabel.contains("newer") && r.chooseMessage(here: "Mac").contains("can't be told"), "dates that are \(why) do not say which is newer")
+        }
         let none = SaveSyncReport(line: "sync=1 cloud=0 local=\(lh) saved=1 files=1 size=1 chash=- csaved=0 cfiles=0 csize=0 cdevice=- sametitle=1 conflict=0 pull=0")!
         expect(SaveSyncReport.step(none) == .play("ask") && none.localChoice == "local:none", "no cloud save and never synced: ask, local:none")
         let missing = SaveSyncReport(line: "sync=1 cloud=0 local=\(lh) saved=1 files=1 size=1 chash=- csaved=0 cfiles=0 csize=0 cdevice=- sametitle=1 conflict=1 pull=0")!

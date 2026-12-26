@@ -323,6 +323,69 @@ static int put(const char *local, NSURL *u, const ss_cloud_id *expected) {
     }
 }
 
+// PUT of a small file beside the save, over nothing but what was read (own: its ETag, "" for none). The status
+static int put_beside(NSURL *u, NSDictionary *content, const char *own) {
+    NSMutableURLRequest *q = request(@"PUT", u);
+    [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    if (*own) [q setValue:@(own) forHTTPHeaderField:@"If-Match"]; else [q setValue:@"*" forHTTPHeaderField:@"If-None-Match"];
+    q.HTTPBody = [NSJSONSerialization dataWithJSONObject:content options:NSJSONWritingSortedKeys error:nil];
+    int s = perform(q, nil, NULL, NULL);
+    if ((s == 409 || s == 404) && !*own && make_folder(u.URLByDeletingLastPathComponent, 4)) s = perform(q, nil, NULL, NULL);
+    return s;
+}
+static NSDictionary *get_beside(NSURL *u, const char *tmp, char *own, int *known) {   // own: the ETag to put over; *known 0: could not be read now. A damaged file reads as an empty one
+    ss_cloud_id id = {0}; int r = get(u, tmp, &id);
+    *known = r >= 0; memcpy(own, id.etag, sizeof id.etag);
+    if (r <= 0) return nil;
+    NSData *b = [NSData dataWithContentsOfFile:@(tmp)]; unlink(tmp);
+    NSDictionary *d = b ? [NSJSONSerialization JSONObjectWithData:b options:0 error:nil] : nil;
+    return [d isKindOfClass:NSDictionary.class] ? d : nil;
+}
+
+// ---------- Steps ----------
+// <save>.steps.json says which save was played on from which: [save, from] with the first 16 digits of their hashes, oldest first. The step goes there before its save, so a save sent
+// by this version always has one, unless its device had never synced. A device takes the cloud's save without a question only when steps lead from it back to the device's own.
+// A save from the old folder has none, nor has one from a version before the steps: such a save is asked about once on each device
+#define STEPS_MAX 500
+#define STEP_DIGITS 16
+static NSURL *steps_of(NSURL *save) { return [save.URLByDeletingPathExtension URLByAppendingPathExtension:@"steps.json"]; }
+static NSString *step_id(const char *hash) { return [@(hash) substringToIndex:MIN(strlen(hash), STEP_DIGITS)]; }
+static NSMutableArray<NSArray *> *steps_read(NSURL *save, const char *tmp, char *own, int *known) {
+    NSMutableArray *out = [NSMutableArray array]; NSArray *a = get_beside(steps_of(save), tmp, own, known)[@"steps"];
+    if ([a isKindOfClass:NSArray.class]) for (NSArray *s in a)
+        if ([s isKindOfClass:NSArray.class] && s.count == 2 && [s[0] isKindOfClass:NSString.class] && [s[1] isKindOfClass:NSString.class]) [out addObject:s];
+    return out;
+}
+static BOOL steps_lead(NSArray<NSArray *> *steps, NSString *save, NSString *to) {
+    NSMutableSet *seen = [NSMutableSet setWithObject:save]; NSMutableArray *next = [NSMutableArray arrayWithObject:save];
+    while (next.count) {
+        NSString *at = next.lastObject; [next removeLastObject];
+        if ([at isEqual:to]) return YES;
+        for (NSArray *s in steps) if ([s[0] isEqual:at] && ![seen containsObject:s[1]]) { [seen addObject:s[1]]; [next addObject:s[1]]; }
+    }
+    return NO;
+}
+static BOOL step_add(NSURL *save, const char *local, const char *from) {
+    ss_meta m; char tmp[PATH_MAX], own[128]; int known, s = 0;
+    if (!*from) return YES;
+    if (ss_read(local, NULL, &m) != SS_READ_OK) return NO;
+    NSArray *step = @[step_id(m.hash), step_id(from)];
+    if ([step[0] isEqual:step[1]]) return YES;
+    snprintf(tmp, sizeof tmp, "%s.steps", local);
+    for (int i = 0; i < 4; i++) {
+        NSMutableArray *all = steps_read(save, tmp, own, &known);
+        if (!known) return NO;
+        if ([all containsObject:step]) return YES;
+        [all addObject:step];
+        if (all.count > STEPS_MAX) [all removeObjectsInRange:NSMakeRange(0, all.count - STEPS_MAX)];
+        s = put_beside(steps_of(save), @{@"about": @"Which save was played on from which. Without this file nxnative asks before it takes a save from here.", @"steps": all}, own);
+        if (s >= 200 && s < 300) return YES;
+        if (s != 412) break;   // 412: another device added one meanwhile
+    }
+    WLOG("where the save comes from was not written (HTTP %d): the save is not sent yet", s);
+    return NO;
+}
+
 // ---------- The move ----------
 // Earlier versions keep the saves in "nxnative Saves/<title ID>"; this one in "EmuMadeNative/Switch/<title ID>". The sign-in and the preference go on naming the old folder, since
 // games of both versions on one device share them; in_use turns such an address into the folder in use.
@@ -343,22 +406,16 @@ static NSURL *in_use(const char *url, NSURL **old) {   // *old: the same save in
 static NSURL *record_of(NSURL *save) { return [save.URLByDeletingPathExtension URLByAppendingPathExtension:@"old-folder.json"]; }
 typedef struct { char etag[128], hash[SS_HASH + 1], own[128]; } record;   // the old folder's save, and the record's own ETag: what the next write of it was compared with
 static int record_read(NSURL *save, const char *tmp, record *rec) {   // 0, all "" when there is none; -1: not known now
-    ss_cloud_id id = {0}; int r = get(record_of(save), tmp, &id);
+    int known;
     memset(rec, 0, sizeof *rec);
-    if (r <= 0) return r;
-    memcpy(rec->own, id.etag, sizeof rec->own);
-    NSData *b = [NSData dataWithContentsOfFile:@(tmp)]; unlink(tmp);
-    NSDictionary *d = b ? [NSJSONSerialization JSONObjectWithData:b options:0 error:nil] : nil;
-    if (![d isKindOfClass:NSDictionary.class] || ![d[@"etag"] isKindOfClass:NSString.class] || ![d[@"hash"] isKindOfClass:NSString.class]) return 0;   // damaged: as none, so at worst the player is asked
+    NSDictionary *d = get_beside(record_of(save), tmp, rec->own, &known);
+    if (!known) return -1;
+    if (![d[@"etag"] isKindOfClass:NSString.class] || ![d[@"hash"] isKindOfClass:NSString.class]) return 0;   // damaged: as none, so at worst the player is asked
     snprintf(rec->etag, sizeof rec->etag, "%s", [d[@"etag"] UTF8String]); snprintf(rec->hash, sizeof rec->hash, "%s", [d[@"hash"] UTF8String]);
     return 0;
 }
 static BOOL record_write(NSURL *save, const char *etag, const char *hash, const char *own) {   // only over the record that was read (own; "": none): another device may have a later one
-    NSMutableURLRequest *q = request(@"PUT", record_of(save));
-    [q setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    if (*own) [q setValue:@(own) forHTTPHeaderField:@"If-Match"]; else [q setValue:@"*" forHTTPHeaderField:@"If-None-Match"];
-    q.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{@"about": @"The save in the folder 'nxnative Saves' that is already accounted for here. Without this file nxnative asks which save to keep.", @"etag": @(etag), @"hash": @(hash)} options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
-    int s = perform(q, nil, NULL, NULL);
+    int s = put_beside(record_of(save), @{@"about": @"The save in the folder 'nxnative Saves' that is already accounted for here. Without this file nxnative asks which save to keep.", @"etag": @(etag), @"hash": @(hash)}, own);
     if (s < 200 || s > 299) { WLOG("the record of the old folder's save was not written (HTTP %d)", s); return NO; }
     return YES;
 }
@@ -402,6 +459,11 @@ int ss_webdav_fetch(const char *url, const char *local, ss_cloud_id *id) {
         if (id) memcpy(base, id->base, sizeof base);
         snprintf(theirs, sizeof theirs, "%s.old", local);
         for (int i = 0; i < 4 && r == 2; i++) { memset(&got, 0, sizeof got); r = look(u, old, local, theirs, base, &got); }
+        ss_meta m;
+        if (r == 1 && *base && !got.fork && ss_read(local, NULL, &m) == SS_READ_OK && strcmp(m.hash, base)) {
+            char own[128]; int known; NSArray *steps = steps_read(u, theirs, own, &known);
+            if (!known) { r = -1; errno = EIO; } else got.unrelated = !steps_lead(steps, step_id(m.hash), step_id(base));
+        }
         int e = errno;
         unlink(theirs);
         if (r != 1) unlink(local);
@@ -414,7 +476,7 @@ int ss_webdav_store(const char *local, const char *url, const ss_cloud_id *expec
     @autoreleasepool {
         if (!url || !expected) { errno = EINVAL; return SS_STORE_ERR; }
         NSURL *old, *u = in_use(url, &old);
-        if (!expected->fork) return put(local, u, expected);
+        if (!expected->fork) return local && step_add(u, local, expected->from) ? put(local, u, expected) : SS_STORE_ERR;
         t_until = CFAbsoluteTimeGetCurrent() + SETTLE_S;
         int r = put(local, u, expected);
         if (r == SS_STORE_OK && !record_write(u, expected->old_etag, expected->old_hash, expected->record_etag)) r = SS_STORE_ERR;

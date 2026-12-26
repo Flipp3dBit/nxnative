@@ -41,6 +41,7 @@ struct SaveSyncReport {
     enum Step: Equatable {
         case play(String?)   // start, with this DM_SAVE_SYNC_CHOICE (nil: leave it unset)
         case choose          // both changed: the player picks one
+        case older(String)   // the player picked the older one, with this DM_SAVE_SYNC_CHOICE: asked once more (a front end's own step, not step()'s)
         case unreadable      // the cloud's save did not come: play this device's, try again, or cancel
         case missing         // the cloud shows no save though this device synced one there (removed, or iCloud has not listed it yet): send this device's, try again, play without sending, or cancel
     }
@@ -58,6 +59,7 @@ struct SaveSyncReport {
     var cloudChoice: String { "cloud:" + cloudHash }
 
     private static func when(_ d: Date) -> String {
+        if d.timeIntervalSince1970 <= 0 { return "unknown time" }
         let f = DateFormatter()
         f.dateStyle = .medium   // the date itself: "yesterday" beside a date is hard to compare
         f.timeStyle = .short
@@ -80,20 +82,36 @@ struct SaveSyncReport {
         #endif
         return here
     }
-    private static func age(_ a: Date, _ b: Date) -> String { a == b ? "" : a > b ? " (newer)" : " (older)" }
-    private static func short(_ d: Date) -> String {   // no year: a button has one short line, on an iPad too; the message has the whole date and the device
+    /// Whether the dates tell which save is newer: not when one is missing or ahead of this device's clock (another clock was wrong), or both are the same
+    private var datesTell: Bool {
+        let a = min(localSaved, cloudSaved), b = max(localSaved, cloudSaved)
+        return a.timeIntervalSince1970 > 0 && a != b && b < Date(timeIntervalSinceNow: 600)
+    }
+    private func age(local: Bool) -> String { !datesTell ? "" : (localSaved > cloudSaved) == local ? " (newer)" : " (older)" }
+    /// The older one is asked about once more
+    func isOlder(_ choice: String) -> Bool { datesTell && (localSaved < cloudSaved) == (choice == localChoice) }
+    static let olderTitle = "Use the older save?"
+    static let olderButton = "Use the Older Save"
+    func olderMessage(_ choice: String) -> String {
+        let (older, newer) = choice == localChoice ? (localSaved, cloudSaved) : (cloudSaved, localSaved)
+        return "You picked the save from \(Self.when(older)). The other one is newer, from \(Self.when(newer)). The older one then goes to all your devices."
+    }
+    private static func short(_ d: Date) -> String {
+        if d.timeIntervalSince1970 <= 0 { return "unknown time" }
+        // no year: a button has one short line, on an iPad too; the message has the whole date and the device
         let f = DateFormatter()
         f.setLocalizedDateFormatFromTemplate("MMMdjmm")
         return f.string(from: d)
     }
 
-    func localLabel(here: String) -> String { "This \(Self.device(here))\(Self.age(localSaved, cloudSaved)): \(Self.short(localSaved))" }
-    var cloudLabel: String { "\(Nextcloud.service)\(Self.age(cloudSaved, localSaved)): \(Self.short(cloudSaved))" }
+    func localLabel(here: String) -> String { "This \(Self.device(here))\(age(local: true)): \(Self.short(localSaved))" }
+    var cloudLabel: String { "\(Nextcloud.service)\(age(local: false)): \(Self.short(cloudSaved))" }
     static let chooseTitle = "Which save do you want to play?"
     func chooseMessage(here: String) -> String {
         let here = Self.device(here)
-        return "On this \(here): \(Self.when(localSaved)), \(Self.size(localSize))\(Self.age(localSaved, cloudSaved))\n"
-            + "In \(Nextcloud.service), from \(cloudDeviceKind): \(Self.when(cloudSaved)), \(Self.size(cloudSize))\(Self.age(cloudSaved, localSaved))\n\n"
+        return "On this \(here): \(Self.when(localSaved)), \(Self.size(localSize))\(age(local: true))\n"
+            + "In \(Nextcloud.service), from \(cloudDeviceKind): \(Self.when(cloudSaved)), \(Self.size(cloudSize))\(age(local: false))\n\n"
+            + (datesTell ? "" : "Which one is newer can't be told. ")
             + "The one you pick becomes the save for all your devices. The other is kept in this \(here)'s backups folder. Newer is not always more progress."
     }
     static let missingTitle = "No cloud save found"

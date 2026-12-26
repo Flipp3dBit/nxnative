@@ -30,6 +30,7 @@ While you are signed in, the folder chosen in **Cloud saves** is not used. When 
 | `save.dmsync`, `save_user<N>.dmsync` | The save. Its header has the hash, the time and the device, and nxnative compares only these |
 | `save.txt`, `save_user<N>.txt` | The same in words, for you: game, title ID, user, time, device, size and hash. nxnative writes it after each save and never reads it, so it cannot contradict the save: when its hash is not the save's, it is an older note |
 | `save.old-folder.json`, `save_user<N>.old-folder.json` | Only after a move from the earlier folder: which of its saves is already accounted for here. Without it nxnative may ask again which save to keep |
+| `save.steps.json`, `save_user<N>.steps.json` | Which save was played on from which, the last 500. Without it nxnative asks before it takes a save from here |
 
 ### The earlier folder
 
@@ -37,7 +38,7 @@ Earlier versions of this fork keep the saves in `nxnative Saves/<title ID>/`. Th
 
 Devices need not be updated at the same time. One that still has the earlier version goes on in the earlier folder:
 
-- What it sends there is taken over by the updated devices, as long as the save in the new folder has not changed since the last copy.
+- What it sends there is copied to the new folder, as long as the save there has not changed since the last copy. The updated devices ask before they take it.
 - When both changed, the updated device asks which one to keep, before the start. The other is kept in its backups.
 - An updated device also asks when it finds a save only in the earlier folder and last synced a different one itself.
 - The device with the earlier version does not see what the updated ones play until it is updated itself.
@@ -48,7 +49,9 @@ Delete `nxnative Saves` only once every device has a version with the new folder
 
 The question marks which save is newer and gives both dates. The one you pick becomes the save for all your devices, and the other is kept in the backups of the device you picked on.
 
-Besides two saves that both changed, Play also asks when another save was picked elsewhere that is older than the one here. With iCloud Drive that older save comes in without a question.
+Picking the older one is asked about once more. When the dates cannot tell which is newer (the same, missing, or ahead of the clock), it says so.
+
+Besides two saves that both changed, Play also asks when the save in Nextcloud was not played on from the one here, for example after you picked another one elsewhere. `save.steps.json` tells which save was played on from which. A save from a version before that file, or from the earlier folder, has no entry there and is asked about once on each device. With iCloud Drive such a save comes in without a question.
 
 ## How a save is kept from being overwritten
 
@@ -70,8 +73,8 @@ Everything of this feature is in files of its own: `dm/host/save_sync_webdav.{h,
 
 | File | Change |
 |---|---|
-| `dm/host/save_sync.h` | `etag`, and `fork` and the fields after it for the earlier folder, in `ss_cloud_id` |
-| `dm/host/save_sync.c` | no local folder is made for an address; the three fetches pass the last synced hash along, and a `fork` is decided like a first sync and settled with a store |
+| `dm/host/save_sync.h` | `etag`, and `fork` and the fields after it for the earlier folder and the steps, in `ss_cloud_id` |
+| `dm/host/save_sync.c` | no local folder is made for an address; the three fetches pass the last synced hash along, a `fork` or an `unrelated` save is decided like a first sync, and `<save>.sync` has a `from` line after a choice |
 | `dm/host/save_sync_apple.m` | fetch and store hand an address over |
 | `dm/ios/Sources/CloudSaves.m`, `dm/mac/launcher.c` | `ss_webdav_env` sets `DM_SAVE_SYNC`; on the Mac also `ss_webdav_refresh` before the window |
 | `dm/ios/tools/build_ipa.sh`, `dm/ios/tests/test_entitlements.py` | the keychain group in the Xcode project's entitlements |

@@ -463,13 +463,24 @@ static void read_base(const char *save, char *out) {   // <save>.sync: the hash 
     fclose(f);
 }
 
-static void write_base(const char *save, const char *hash) {   // written beside it and renamed over it: a cut-off write must not read as another base
+// What this device's save was played on from: the save last the same here and in the cloud. That is the base, except after a choice of this device's over the cloud's, which makes the
+// cloud's the base though this one does not contain it: then the file's "from" line, "none" when this device had never synced
+static void read_from(const char *save, char *out) {
+    char p[PATH_MAX], ln[128];
+    read_base(save, out);
+    snprintf(p, sizeof p, "%s.sync", save);
+    FILE *f = fopen(p, "r"); if (!f) return;
+    while (fgets(ln, sizeof ln, f)) if (!strncmp(ln, "from\t", 5)) { out[0] = 0; if (strspn(ln + 5, "0123456789abcdef") == SS_HASH) { memcpy(out, ln + 5, SS_HASH); out[SS_HASH] = 0; } }
+    fclose(f);
+}
+
+static void write_base_from(const char *save, const char *hash, const char *from) {   // written beside it and renamed over it: a cut-off write must not read as another base
     char p[PATH_MAX], t[PATH_MAX + 8];
     snprintf(p, sizeof p, "%s.sync", save); snprintf(t, sizeof t, "%s.tmp", p);
     FILE *f = fopen(t, "w");
     int err = f ? 0 : errno;
     if (f) {
-        if (fprintf(f, "# save sync (dm/host/save_sync.h): the save last known to be the same here and in the cloud\nbase\t%s\n", hash) < 0) err = errno;
+        if (fprintf(f, "# save sync (dm/host/save_sync.h): the save last known to be the same here and in the cloud\nbase\t%s\n", hash) < 0 || (from && fprintf(f, "from\t%s\n", *from ? from : "none") < 0)) err = errno;
         // Close even after a write error, and keep that error if close or cleanup fails too.
         if (fclose(f) && !err) err = errno;
         if (!err && rename(t, p)) err = errno;
@@ -477,6 +488,7 @@ static void write_base(const char *save, const char *hash) {   // written beside
     }
     if (err) SRED("cannot write %s (errno=%d): the next start compares with the sync before", p, err);
 }
+static void write_base(const char *save, const char *hash) { write_base_from(save, hash, NULL); }
 
 // A backup this file made for `side`: "YYYY-MM-DD HH.MM.SS <side>", or with " <k>" after it (backup_dir); anything else in <save>-backups is the player's
 static int is_backup(const char *name, const char *side) {
@@ -1095,6 +1107,7 @@ static int send_save_user(const char *save, const char *title, const char *cloud
         goto done;
     }
     snprintf(dir, sizeof dir, "%s", cloud); *strrchr(dir, '/') = 0;
+    read_from(save, observed.from);
     sr = !ss_is_address(cloud) && mkdirs(dir) ? SS_STORE_ERR : front_save_sync_store(packed, cloud, &observed);
     if (sr != SS_STORE_OK) {
         int err = errno;
@@ -1342,17 +1355,15 @@ static void *sender(void *arg) {
     return NULL;
 }
 
-// On a server: this device's save is the one last synced, and the cloud now has another with an older date: somewhere an older save was picked over it. Where a front end asks, that
-// is asked about like two changed saves (ss_decide with no base) instead of replacing the newer one here without a word
-static int step_back(const char *cloud, const char *base, const ss_meta *mine, const ss_meta *other) {
-    return ss_is_address(cloud) && *base && mine->files && other->files && !strcmp(mine->hash, base) && strcmp(other->hash, base) && other->saved < mine->saved;
-}
+// This device's save is the one last synced, and the cloud's was not played on from it as far as the server's steps tell (ss_cloud_id.unrelated): somewhere another save was picked over
+// it. Where a front end asks, that is asked about like two changed saves (ss_decide with no base) instead of replacing this device's without a word
+static int picked_over(const ss_cloud_id *seen, const char *base, const ss_meta *mine) { return seen->unrelated && *base && !strcmp(mine->hash, base); }
 
 // The first save mount of `user`: an interrupted pull put right first, whatever the sync setting (a player may have turned sync off since), before the staging folder is cleared
 // and before a sender can pack what is in place; then, with sync on, the cloud's save and this one compared. 0: this device's save may be mounted; -1: it may not
 // (an interrupted or failed pull could not be put back: what this device's save is made of stays where the journal says, and the next start tries again)
 static int mount_once_user(const char *save, const char *title, int user, int allow_choice) {
-    char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32], t2[32], chosen[SS_HASH + 1];
+    char cloud[PATH_MAX], tmp[PATH_MAX], theirs[PATH_MAX], base[SS_HASH + 1], kept[PATH_MAX], t[32], t2[32], chosen[SS_HASH + 1], from[SS_HASH + 1];
     ss_meta mine, other; memset(&other, 0, sizeof other); kept[0] = 0;
     int nfolders = folder_count(user);
     sync_slot_t *sl = &g_slots[user];
@@ -1377,7 +1388,7 @@ static int mount_once_user(const char *save, const char *title, int user, int al
     snprintf(tmp, sizeof tmp, "%s.sync-tmp", save); snprintf(theirs, sizeof theirs, "%s/in.dmsync", tmp);
     if (rm_tree(tmp) || mkdirs(tmp)) { SRED("cannot make %s (errno=%d): off", tmp, errno); keep_start_copy_n(save, nfolders, NULL); return 0; }   // rm_tree: what an earlier session left
     if (ss_scan_n(save, nfolders, &mine)) { SRED("this device's save %s cannot be read (errno=%d): off", save, errno); return 0; }
-    read_base(save, base);
+    read_base(save, base); read_from(save, from);
     ss_cloud_id seen = {0}; memcpy(seen.base, base, sizeof base);
     int got = fetch_timed(cloud, theirs, FETCH_MS, &seen), both = 0, failed = 0, damaged = 0, pulled = 0, want = 0, pr;
     int rr = got > 0 ? ss_read(theirs, NULL, &other) : SS_READ_OK;
@@ -1385,7 +1396,7 @@ static int mount_once_user(const char *save, const char *title, int user, int al
     else if (got > 0 && rr == SS_READ_MALFORMED) { SRED("the cloud's save %s is damaged: playing on with this device's, which replaces it (the damaged file is kept)", cloud); got = 0; damaged = 1; }
     else if (got > 0 && strcasecmp(other.title, title)) { SRED("the cloud's save %s is %s's, not %s's: not used", cloud, other.title, title); got = -1; }
     if (got < 0) { SLOG("playing on with this device's save; it is not sent until it has been compared with the cloud's"); failed = 1; }
-    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, damaged || seen.fork || (choice != CH_NONE && got && step_back(cloud, base, &mine, &other)) ? "" : base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
+    ss_way way = got < 0 ? SS_KEEP : ss_decide(mine.hash, damaged || seen.fork || (choice != CH_NONE && got && picked_over(&seen, base, &mine)) ? "" : base, got ? other.hash : "", mine.saved, other.saved, choice != CH_NONE, &both);
     // The player's choice, for the save it was made on (the cloud's may have changed between the check and this mount)
     const char *now = got > 0 && other.files ? other.hash : "none";
     if ((choice == CH_CLOUD || choice == CH_LOCAL) && got >= 0 && way != SS_KEEP) {
@@ -1411,17 +1422,17 @@ static int mount_once_user(const char *save, const char *title, int user, int al
         // first and counts as the one last synced; the sender replaces only that one (send_save), not a save another device sends meanwhile
         if (got > 0 && other.files && strcmp(other.hash, base)) {
             if (backup_cloud_restore(save, theirs, &other, kept, sizeof kept)) { SRED("cannot keep the cloud's save before replacing it (errno=%d): not sent", errno); failed = 1; break; }
-            if (seen.fork) write_base(save, "");   // the store puts the save chosen against in the cloud first: cut off after that, this device's must not look like the one last synced
+            if (seen.fork) write_base_from(save, "", from);   // the store puts the save chosen against in the cloud first: cut off after that, this device's must not look like the one last synced
             if (seen.fork && front_save_sync_store(theirs, cloud, &seen) != SS_STORE_OK) { SLOG("the choice between the cloud's two saves did not reach it: not sent, and the next start asks again"); failed = 1; break; }
-            write_base(save, other.hash);
+            write_base_from(save, other.hash, from);
         } else if (damaged && *base) {
             // The cloud's file is damaged: forget the old base so the sender replaces it even if this device's save has not changed since the last sync; a valid cloud save that appears meanwhile is not replaced
-            write_base(save, "");
+            write_base_from(save, "", from);
         } else if ((!got || !other.files) && !damaged && *base) {
             // The cloud showed no save where this device had synced one (ss_decide): the start chose to send anyway (the player, or no front end asks), so the
             // sync before is forgotten and the sender may send over none; a cloud save that turns up meanwhile is then one it did not compare, and is not replaced
             if (choice != CH_LOCAL) SRED("the cloud has no save for this game, though this device synced one there; with no front end to ask, this device's is sent");
-            write_base(save, "");
+            write_base_from(save, "", from);
         }
         when(mine.saved, t, sizeof t); when(other.saved, t2, sizeof t2);
         SLOG("this device's save (saved %s) %s: it goes to the cloud", t,
@@ -1492,7 +1503,7 @@ int save_sync_report_user(const char *save, const char *title, const char *folde
         if (got > 0 && strcasecmp(other.title, title)) same = 0;
     }
     pull_journal j; int pending = journal_read(dd, &j) != 0;   // a pull that did not finish: what is in place may be half the cloud's, so no comparison is offered;
-    if (got >= 0 && same && !pending) ss_decide(mine.hash, damaged || seen.fork || (got > 0 && step_back(cloud, base, &mine, &other)) ? "" : base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
+    if (got >= 0 && same && !pending) ss_decide(mine.hash, damaged || seen.fork || (got > 0 && picked_over(&seen, base, &mine)) ? "" : base, got > 0 ? other.hash : "", mine.saved, other.saved, 1, &both);   // the mount puts this device's save back, then compares
     snprintf(dev, sizeof dev, "%s", other.device); for (char *s = dev; *s; s++) if (*s == ' ' || *s == '=') *s = '_';
     int w = snprintf(out, n, "sync=%d cloud=%d local=%s saved=%lld files=%d size=%lld chash=%s csaved=%lld cfiles=%d csize=%lld cdevice=%s sametitle=%d conflict=%d pull=%d",
                      on, on ? got : 0, *mine.hash ? mine.hash : "-", (long long)mine.saved, mine.files, (long long)mine.bytes,

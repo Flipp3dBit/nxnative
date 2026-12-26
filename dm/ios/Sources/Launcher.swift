@@ -117,10 +117,14 @@ private struct LauncherView: View {
             }
         }
         .confirmationDialog(SaveSyncReport.chooseTitle, isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
-            Button(r.localLabel(here: "iPhone")) { go(r.localChoice) }
-            Button(r.cloudLabel) { go(r.cloudChoice) }
+            Button(r.localLabel(here: "iPhone")) { pick(r, r.localChoice) }
+            Button(r.cloudLabel) { pick(r, r.cloudChoice) }
             Button("Cancel", role: .cancel) {}
         } message: { r in Text(r.chooseMessage(here: "iPhone")) }
+        .alert(SaveSyncReport.olderTitle, isPresented: Binding(get: { olderPick != nil }, set: { if !$0 && olderPick != nil { asking = nil } }), presenting: olderPick) { choice in
+            Button(SaveSyncReport.olderButton, role: .destructive) { go(choice) }
+            Button("Cancel", role: .cancel) {}
+        } message: { choice in Text(report?.olderMessage(choice) ?? "") }
         .confirmationDialog(SaveSyncReport.unreadableTitle, isPresented: isAsking(.unreadable), titleVisibility: .visible, presenting: report) { r in
             Button(r.playLabel(here: "iPhone")) { go("offline") }   // the mount does not wait for the cloud again
             Button("Try Again") { DispatchQueue.main.async { start() } }
@@ -294,6 +298,10 @@ private struct LauncherView: View {
         return SaveSyncReport(line: line)
     }
 
+    private var olderPick: String? { if case .older(let choice) = asking { return choice }; return nil }
+    private func pick(_ r: SaveSyncReport, _ choice: String) {
+        if r.isOlder(choice) { DispatchQueue.main.async { asking = .older(choice) } } else { go(choice) }   // later: this dialog has to go first
+    }
     private func go(_ choice: String?) {
         asking = nil
         AccountUsers.applyToEnv()
